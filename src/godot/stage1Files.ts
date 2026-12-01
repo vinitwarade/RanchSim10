@@ -4,6 +4,8 @@ import horseGd from '../../godot_project/scripts/horse.gd?raw';
 import vehicleGd from '../../godot_project/scripts/vehicle_controller.gd?raw';
 import livestockFarmingGd from '../../godot_project/scripts/livestock_and_farming.gd?raw';
 import ranchConstructionGd from '../../godot_project/scripts/ranch_construction.gd?raw';
+import missionsWorldGd from '../../godot_project/scripts/missions_and_world.gd?raw';
+import farmhouseWifeGd from '../../godot_project/scripts/farmhouse_interior_wife.gd?raw';
 import ranchWorldGd from '../../godot_project/scripts/ranch_world.gd?raw';
 import hudControlsGd from '../../godot_project/scripts/hud_controls.gd?raw';
 import playerTscn from '../../godot_project/scenes/player.tscn?raw';
@@ -20,6 +22,20 @@ export interface GodotProjectFile {
 }
 
 export const GODOT_STAGE1_FILES: GodotProjectFile[] = [
+  {
+    path: 'godot_project/scripts/farmhouse_interior_wife.gd',
+    filename: 'farmhouse_interior_wife.gd',
+    language: 'GDScript',
+    summary: 'Enterable Farmhouse Interior, Hinged Door, Claire Wife Companion AI, Dialogue Memory, and ConfigFile Save/Load.',
+    content: farmhouseWifeGd,
+  },
+  {
+    path: 'godot_project/scripts/missions_and_world.gd',
+    filename: 'missions_and_world.gd',
+    language: 'GDScript',
+    summary: 'Stage 7 Open-World Expansion (River Bridge, Willowbrook Village, Windmill, Pinecrest), Dynamic Weather, and Missions.',
+    content: missionsWorldGd,
+  },
   {
     path: 'godot_project/scripts/ranch_construction.gd',
     filename: 'ranch_construction.gd',

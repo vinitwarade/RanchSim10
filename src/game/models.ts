@@ -1,200 +1,13 @@
 import * as THREE from 'three';
+import { buildRealisticHorseRig, type HorseRig, type PlayerRig } from './characters';
 import { groundHeightAt } from './terrain';
 import {
-  createContactShadowTexture,
   createRoofShingleTexture,
   createWoodPlankTexture,
 } from './textures';
 import type { BoxCollider, InteractableTarget } from './types';
 
-export interface PlayerRig {
-  root: THREE.Group;
-  visual: THREE.Group;
-  headGroup: THREE.Group;
-  torsoGroup: THREE.Group;
-  leftArmPivot: THREE.Group;
-  rightArmPivot: THREE.Group;
-  leftLegPivot: THREE.Group;
-  rightLegPivot: THREE.Group;
-  shadowPlane: THREE.Mesh;
-}
-
-export interface HorseRig {
-  root: THREE.Group;
-  visual: THREE.Group;
-  bodyGroup: THREE.Group;
-  headPivot: THREE.Group;
-  tailPivot: THREE.Group;
-  flLegPivot: THREE.Group;
-  frLegPivot: THREE.Group;
-  blLegPivot: THREE.Group;
-  brLegPivot: THREE.Group;
-  saddleSeat: THREE.Object3D;
-  shadowPlane: THREE.Mesh;
-}
-
-export function buildPlayerCharacter(
-  disposables: Array<{ dispose: () => void }>
-): PlayerRig {
-  const root = new THREE.Group();
-  const visual = new THREE.Group();
-  root.add(visual);
-
-  const shadowTex = createContactShadowTexture();
-  const shadowGeo = new THREE.PlaneGeometry(1.1, 1.1);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: shadowTex,
-    transparent: true,
-    depthWrite: false,
-    opacity: 0.45,
-  });
-  const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowPlane.position.y = 0.03;
-  root.add(shadowPlane);
-  disposables.push(shadowTex, shadowGeo, shadowMat);
-
-  const shirtMat = new THREE.MeshStandardMaterial({ color: '#d94832', roughness: 0.8 });
-  const vestMat = new THREE.MeshStandardMaterial({ color: '#785034', roughness: 0.88 });
-  const denimMat = new THREE.MeshStandardMaterial({ color: '#315b8a', roughness: 0.84 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: '#f2c19b', roughness: 0.65 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: '#452a18', roughness: 0.4 });
-  const hatMat = new THREE.MeshStandardMaterial({ color: '#946134', roughness: 0.84 });
-  const hatBandMat = new THREE.MeshStandardMaterial({ color: '#2b1b12', roughness: 0.45 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: '#1b1d20', roughness: 0.25 });
-  const buckleMat = new THREE.MeshStandardMaterial({ color: '#f2bd3d', roughness: 0.22, metalness: 0.85 });
-
-  disposables.push(
-    shirtMat,
-    vestMat,
-    denimMat,
-    skinMat,
-    bootMat,
-    hatMat,
-    hatBandMat,
-    eyeMat,
-    buckleMat
-  );
-
-  // Legs with hip pivots
-  const legGeo = new THREE.BoxGeometry(0.18, 0.46, 0.19);
-  const bootGeo = new THREE.BoxGeometry(0.19, 0.16, 0.27);
-  disposables.push(legGeo, bootGeo);
-
-  const makeLeg = (xOffset: number): THREE.Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(xOffset, 0.62, 0);
-    const leg = new THREE.Mesh(legGeo, denimMat);
-    leg.position.y = -0.23;
-    leg.castShadow = true;
-    const boot = new THREE.Mesh(bootGeo, bootMat);
-    boot.position.set(0, -0.53, 0.04);
-    boot.castShadow = true;
-    pivot.add(leg, boot);
-    visual.add(pivot);
-    return pivot;
-  };
-
-  const leftLegPivot = makeLeg(-0.12);
-  const rightLegPivot = makeLeg(0.12);
-
-  // Torso + Vest + Belt
-  const torsoGroup = new THREE.Group();
-  torsoGroup.position.set(0, 0.64, 0);
-  visual.add(torsoGroup);
-
-  const chestGeo = new THREE.BoxGeometry(0.46, 0.56, 0.27);
-  const chest = new THREE.Mesh(chestGeo, shirtMat);
-  chest.position.y = 0.28;
-  chest.castShadow = true;
-
-  const vestGeo = new THREE.BoxGeometry(0.48, 0.44, 0.29);
-  const vest = new THREE.Mesh(vestGeo, vestMat);
-  vest.position.set(0, 0.3, -0.01);
-  vest.castShadow = true;
-
-  const beltGeo = new THREE.BoxGeometry(0.47, 0.07, 0.28);
-  const belt = new THREE.Mesh(beltGeo, hatBandMat);
-  belt.position.y = 0.04;
-
-  const buckleGeo = new THREE.BoxGeometry(0.11, 0.08, 0.04);
-  const buckle = new THREE.Mesh(buckleGeo, buckleMat);
-  buckle.position.set(0, 0.04, 0.14);
-
-  torsoGroup.add(chest, vest, belt, buckle);
-  disposables.push(chestGeo, vestGeo, beltGeo, buckleGeo);
-
-  // Arms with shoulder pivots
-  const armGeo = new THREE.BoxGeometry(0.14, 0.44, 0.15);
-  const handGeo = new THREE.BoxGeometry(0.12, 0.11, 0.12);
-  disposables.push(armGeo, handGeo);
-
-  const makeArm = (xOffset: number): THREE.Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(xOffset, 0.51, 0);
-    const arm = new THREE.Mesh(armGeo, shirtMat);
-    arm.position.y = -0.2;
-    arm.castShadow = true;
-    const hand = new THREE.Mesh(handGeo, skinMat);
-    hand.position.y = -0.46;
-    hand.castShadow = true;
-    pivot.add(arm, hand);
-    torsoGroup.add(pivot);
-    return pivot;
-  };
-
-  const leftArmPivot = makeArm(-0.31);
-  const rightArmPivot = makeArm(0.31);
-
-  // Head + Rancher Hat
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.58, 0);
-  torsoGroup.add(headGroup);
-
-  const neckGeo = new THREE.CylinderGeometry(0.08, 0.09, 0.1, 8);
-  const neck = new THREE.Mesh(neckGeo, skinMat);
-  neck.position.y = 0.04;
-
-  const headGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.y = 0.22;
-  head.castShadow = true;
-
-  const eyeGeo = new THREE.BoxGeometry(0.05, 0.05, 0.03);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.position.set(-0.07, 0.25, 0.16);
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeR.position.set(0.07, 0.25, 0.16);
-
-  const brimGeo = new THREE.CylinderGeometry(0.34, 0.36, 0.04, 12);
-  const brim = new THREE.Mesh(brimGeo, hatMat);
-  brim.position.y = 0.38;
-  brim.castShadow = true;
-
-  const bandGeo = new THREE.CylinderGeometry(0.195, 0.2, 0.05, 10);
-  const band = new THREE.Mesh(bandGeo, hatBandMat);
-  band.position.y = 0.42;
-
-  const crownGeo = new THREE.CylinderGeometry(0.15, 0.19, 0.17, 10);
-  const crown = new THREE.Mesh(crownGeo, hatMat);
-  crown.position.y = 0.49;
-  crown.castShadow = true;
-
-  headGroup.add(neck, head, eyeL, eyeR, brim, band, crown);
-  disposables.push(neckGeo, headGeo, eyeGeo, brimGeo, bandGeo, crownGeo);
-
-  return {
-    root,
-    visual,
-    headGroup,
-    torsoGroup,
-    leftArmPivot,
-    rightArmPivot,
-    leftLegPivot,
-    rightLegPivot,
-    shadowPlane,
-  };
-}
+export type { HorseRig, PlayerRig };
 
 export function buildRanchEnvironment(
   scene: THREE.Scene,
@@ -204,10 +17,12 @@ export function buildRanchEnvironment(
   colliders: BoxCollider[];
   interactables: InteractableTarget[];
   horseRig: HorseRig;
+  farmhouseDoorPivot: THREE.Group;
 } {
   const colliders: BoxCollider[] = [];
   const interactables: InteractableTarget[] = [];
   let horseRig!: HorseRig;
+  let farmhouseDoorPivot!: THREE.Group;
 
   const registerBox = (id: string, cx: number, cz: number, w: number, d: number) => {
     colliders.push({
@@ -345,8 +160,25 @@ export function buildRanchEnvironment(
     // Stone Chimney
     addBox(0.95, 2.6, 0.95, 2.7, 5.2, -1.2, stoneMat);
 
-    // Front Door, Warm Windows & Colorful Flower Boxes
-    addBox(1.25, 2.25, 0.14, 0, 1.45, 3.22, darkWoodMat);
+    // Modeled Hinged Front Door + Frame + Brass Knob + Warm Windows
+    addBox(1.52, 2.38, 0.12, 0, 1.54, 3.19, whiteTrimMat);
+    addBox(1.26, 2.24, 0.14, 0, 1.47, 3.18, new THREE.MeshStandardMaterial({ color: '#2b1e16', roughness: 0.9 }), false);
+    farmhouseDoorPivot = new THREE.Group();
+    farmhouseDoorPivot.position.set(-0.62, 0.36, 3.24);
+    const doorGeo = new THREE.BoxGeometry(1.24, 2.22, 0.1);
+    const doorMesh = new THREE.Mesh(doorGeo, darkWoodMat);
+    doorMesh.position.set(0.62, 1.11, 0);
+    doorMesh.castShadow = true;
+    const doorGlassGeo = new THREE.BoxGeometry(0.76, 0.62, 0.12);
+    const doorGlass = new THREE.Mesh(doorGlassGeo, windowGlowMat);
+    doorGlass.position.set(0.62, 1.62, 0);
+    const knobGeo = new THREE.SphereGeometry(0.06, 10, 8);
+    const knob = new THREE.Mesh(knobGeo, new THREE.MeshStandardMaterial({ color: '#eab848', roughness: 0.25, metalness: 0.85 }));
+    knob.position.set(1.08, 1.05, 0.08);
+    farmhouseDoorPivot.add(doorMesh, doorGlass, knob);
+    house.add(farmhouseDoorPivot);
+    disposables.push(doorGeo, doorGlassGeo, knobGeo);
+
     addBox(1.2, 1.1, 0.12, -2.5, 2.1, 3.22, windowGlowMat, false);
     addBox(1.2, 1.1, 0.12, 2.5, 2.1, 3.22, windowGlowMat, false);
     addBox(0.12, 1.1, 1.3, 4.12, 2.1, 0, windowGlowMat, false);
@@ -371,13 +203,13 @@ export function buildRanchEnvironment(
     interactables.push({
       id: 'farmhouse',
       title: "Grandpa's Farmhouse",
-      subtitle: 'Inherited Homestead',
+      subtitle: 'Front Door · Enter Home',
       description:
-        'Your grandfather built this sunlit porch forty years ago. Inside awaits your ledger, bed for day/night rest, and ranch upgrade blueprints.',
+        'Open the front door to step inside your farmhouse living room, kitchen, and bedroom, or talk with Claire.',
       soundType: 'wood',
-      position: new THREE.Vector3(fx, fy, fz + 5.8),
+      position: new THREE.Vector3(fx, fy, fz + 5.6),
       radius: 4.5,
-      actionLabel: 'Inspect Farmhouse',
+      actionLabel: 'Enter Farmhouse',
     });
   }
 
@@ -637,19 +469,19 @@ export function buildRanchEnvironment(
   }
 
   // =========================================================================
-  // 6. STARTER HORSE ("Chestnut") + COWS + CHICKENS + RANCH DOG
+  // 6. REALISTIC HORSE ("Chestnut") + POND INTERACTABLE
   // =========================================================================
   {
     const hx = -15.5;
     const hz = 19.5;
     const hy = groundHeightAt(hx, hz);
-    horseRig = buildHorseRig(disposables);
+    horseRig = buildRealisticHorseRig(maxAnisotropy, disposables);
     horseRig.root.position.set(hx, hy, hz);
     horseRig.visual.rotation.y = 0.7;
     scene.add(horseRig.root);
     interactables.push({
       id: 'horse_chestnut',
-      title: 'Chestnut (Starter Horse)',
+      title: 'Chestnut (Horse)',
       subtitle: 'Mounted Companion · Ready to Ride',
       description:
         'Mount Chestnut with E to ride across the countryside, gallop with Shift, jump fences with Space, or whistle with F so Chestnut follows you!',
@@ -672,144 +504,5 @@ export function buildRanchEnvironment(
     });
   }
 
-  return { colliders, interactables, horseRig };
-}
-
-function buildHorseRig(disposables: Array<{ dispose: () => void }>): HorseRig {
-  const root = new THREE.Group();
-  const visual = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  visual.add(bodyGroup);
-  root.add(visual);
-
-  const shadowTex = createContactShadowTexture();
-  const shadowGeo = new THREE.PlaneGeometry(1.7, 2.3);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: shadowTex,
-    transparent: true,
-    depthWrite: false,
-    opacity: 0.45,
-  });
-  const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowPlane.position.y = 0.03;
-  root.add(shadowPlane);
-  disposables.push(shadowTex, shadowGeo, shadowMat);
-
-  const coatMat = new THREE.MeshStandardMaterial({ color: '#9e5026', roughness: 0.76 });
-  const maneMat = new THREE.MeshStandardMaterial({ color: '#2b1b12', roughness: 0.9 });
-  const saddleMat = new THREE.MeshStandardMaterial({ color: '#63371a', roughness: 0.52 });
-  const bridleMat = new THREE.MeshStandardMaterial({ color: '#422212', roughness: 0.5 });
-  const hoofMat = new THREE.MeshStandardMaterial({ color: '#242120', roughness: 0.45 });
-  disposables.push(coatMat, maneMat, saddleMat, bridleMat, hoofMat);
-
-  const bodyGeo = new THREE.BoxGeometry(0.68, 0.72, 1.58);
-  const body = new THREE.Mesh(bodyGeo, coatMat);
-  body.position.set(0, 1.14, 0);
-  body.castShadow = true;
-
-  const saddleGeo = new THREE.BoxGeometry(0.74, 0.14, 0.68);
-  const saddle = new THREE.Mesh(saddleGeo, saddleMat);
-  saddle.position.set(0, 1.52, -0.05);
-  saddle.castShadow = true;
-
-  const pommelGeo = new THREE.BoxGeometry(0.46, 0.12, 0.14);
-  const pommel = new THREE.Mesh(pommelGeo, saddleMat);
-  pommel.position.set(0, 1.62, 0.22);
-
-  // Anchor where mounted player sits
-  const saddleSeat = new THREE.Object3D();
-  saddleSeat.position.set(0, 1.54, -0.06);
-  bodyGroup.add(body, saddle, pommel, saddleSeat);
-
-  // Articulated 4 legs with hip/shoulder pivots at y = 0.92
-  const legGeo = new THREE.BoxGeometry(0.16, 0.82, 0.16);
-  const hoofGeo = new THREE.BoxGeometry(0.18, 0.12, 0.19);
-
-  const makeHorseLeg = (lx: number, lz: number): THREE.Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(lx, 0.92, lz);
-    const leg = new THREE.Mesh(legGeo, coatMat);
-    leg.position.set(0, -0.41, 0);
-    leg.castShadow = true;
-    const hoof = new THREE.Mesh(hoofGeo, hoofMat);
-    hoof.position.set(0, -0.84, 0.01);
-    pivot.add(leg, hoof);
-    bodyGroup.add(pivot);
-    return pivot;
-  };
-
-  const flLegPivot = makeHorseLeg(-0.22, 0.56);
-  const frLegPivot = makeHorseLeg(0.22, 0.56);
-  const blLegPivot = makeHorseLeg(-0.22, -0.56);
-  const brLegPivot = makeHorseLeg(0.22, -0.56);
-
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.34, 0.62);
-  const neckGeo = new THREE.BoxGeometry(0.32, 0.75, 0.36);
-  const neck = new THREE.Mesh(neckGeo, coatMat);
-  neck.position.set(0, 0.32, 0.16);
-  neck.rotation.x = 0.45;
-  neck.castShadow = true;
-
-  const maneGeo = new THREE.BoxGeometry(0.12, 0.68, 0.16);
-  const mane = new THREE.Mesh(maneGeo, maneMat);
-  mane.position.set(0, 0.38, -0.01);
-  mane.rotation.x = 0.45;
-
-  const headGeo = new THREE.BoxGeometry(0.3, 0.32, 0.58);
-  const head = new THREE.Mesh(headGeo, coatMat);
-  head.position.set(0, 0.6, 0.42);
-  head.rotation.x = 0.35;
-  head.castShadow = true;
-
-  const bridleGeo = new THREE.BoxGeometry(0.32, 0.1, 0.12);
-  const bridle = new THREE.Mesh(bridleGeo, bridleMat);
-  bridle.position.set(0, 0.53, 0.58);
-  bridle.rotation.x = 0.35;
-
-  const earGeo = new THREE.ConeGeometry(0.06, 0.16, 5);
-  const earL = new THREE.Mesh(earGeo, coatMat);
-  earL.position.set(-0.09, 0.82, 0.28);
-  const earR = new THREE.Mesh(earGeo, coatMat);
-  earR.position.set(0.09, 0.82, 0.28);
-
-  headPivot.add(neck, mane, head, bridle, earL, earR);
-
-  const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, 1.36, -0.8);
-  const tailGeo = new THREE.BoxGeometry(0.14, 0.72, 0.14);
-  const tail = new THREE.Mesh(tailGeo, maneMat);
-  tail.position.set(0, -0.32, -0.06);
-  tail.rotation.x = 0.25;
-  tailPivot.add(tail);
-
-  bodyGroup.add(headPivot, tailPivot);
-  disposables.push(
-    bodyGeo,
-    saddleGeo,
-    pommelGeo,
-    legGeo,
-    hoofGeo,
-    neckGeo,
-    maneGeo,
-    headGeo,
-    bridleGeo,
-    earGeo,
-    tailGeo
-  );
-
-  return {
-    root,
-    visual,
-    bodyGroup,
-    headPivot,
-    tailPivot,
-    flLegPivot,
-    frLegPivot,
-    blLegPivot,
-    brLegPivot,
-    saddleSeat,
-    shadowPlane,
-  };
+  return { colliders, interactables, horseRig, farmhouseDoorPivot };
 }

@@ -4,8 +4,11 @@ import {
   Code2,
   Droplets,
   Gamepad2,
+  Heart,
   Keyboard,
   MousePointerClick,
+  RotateCcw,
+  Save,
   Settings,
   Sprout,
   Sun,
@@ -15,7 +18,13 @@ import {
   X,
 } from 'lucide-react';
 import { CROP_CATALOG } from '../game/farming';
-import type { CameraMode, ControlPreference, CropType, HorseHudState } from '../game/types';
+import type {
+  CameraMode,
+  ControlPreference,
+  CropType,
+  HorseHudState,
+  WifeMemoryState,
+} from '../game/types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -36,9 +45,12 @@ interface SettingsModalProps {
   selectedSeed: CropType;
   onSelectSeed: (seed: CropType) => void;
   horse: HorseHudState;
+  wife: WifeMemoryState;
   onWhistleHorse: () => void;
   onFeedHorse: () => void;
   onWaterHorse: () => void;
+  onSaveGame: () => void;
+  onResetSave: () => void;
   onOpenGodot: () => void;
 }
 
@@ -70,9 +82,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   selectedSeed,
   onSelectSeed,
   horse,
+  wife,
   onWhistleHorse,
   onFeedHorse,
   onWaterHorse,
+  onSaveGame,
+  onResetSave,
   onOpenGodot,
 }) => {
   if (!open) return null;
@@ -257,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span><strong className="text-stone-200">F / G / R</strong> Horse Care</span>
               <span><strong className="text-stone-200">T / R</strong> Hitch / Refuel</span>
               <span><strong className="text-stone-200">B / C</strong> Market / Build</span>
-              <span><strong className="text-stone-200">O / V</strong> HUD / Camera</span>
+              <span><strong className="text-stone-200">M / V / O</strong> Map / Cam / HUD</span>
             </div>
           </div>
 
@@ -328,6 +343,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Water</span>
                 </button>
               </div>
+            </div>
+          </div>
+
+          {/* Wife Companion Status & Ranch Save System */}
+          <div className="rounded-xl border border-stone-700/80 bg-[#18201a] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-stone-100">
+                <Heart className="h-4 w-4 fill-rose-400 text-rose-400" />
+                <span>
+                  {wife.name} ({wife.relationshipTier} · {wife.affection}%)
+                </span>
+              </div>
+              <span className="text-[11px] text-stone-400">
+                {wife.activityLabel} · {wife.conversationsCount} talks
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-stone-300">{wife.lastMoodNote}</p>
+
+            <div className="mt-3 flex flex-wrap gap-2 border-t border-stone-800 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveGame();
+                  onClose();
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>Save Ranch Progress</span>
+              </button>
+              <button
+                type="button"
+                onClick={onResetSave}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 font-semibold text-rose-200 hover:bg-rose-500/25"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset Save</span>
+              </button>
             </div>
           </div>
 

@@ -28,32 +28,59 @@ import {
   type LiveVehicleInstance,
 } from './vehicles';
 import {
-  buildPlayerCharacter,
-  buildRanchEnvironment,
+  buildRealisticPlayerCharacter,
+  buildRealisticWifeCharacter,
   type HorseRig,
   type PlayerRig,
-} from './models';
+  type WifeRig,
+} from './characters';
+import {
+  buildFarmhouseInterior,
+  INTERIOR_BOUNDS,
+  INTERIOR_ORIGIN,
+  type FarmhouseInteriorResult,
+} from './farmhouseInterior';
+import { buildRanchEnvironment } from './models';
 import {
   buildFluffyClouds,
   buildInstancedNature,
   buildTerrain,
   groundHeightAt,
   PLAYABLE_RADIUS,
+  walkableHeightAt,
   type CloudCluster,
 } from './terrain';
+import { createInitialMissions, detectRegionAt, WORLD_REGIONS } from './missions';
+import {
+  buildDialogueSession,
+  createInitialWifeMemory,
+  getRelationshipTier,
+  getWifeRoutine,
+  handleDialogueChoice,
+  type WifeDialogueContext,
+} from './wifeCompanion';
+import { buildOpenWorldExpansion, type OpenWorldVisuals } from './worldExpansion';
 import type {
+  AnimalRecord,
   AnimalSpecies,
   BoxCollider,
   BuildingUpgradeId,
   CameraMode,
   ConstructableStructureId,
+  CropPlotRecord,
   CropType,
+  DialogueSession,
   HudSnapshot,
   InteractableTarget,
   InventoryState,
   MarketDemandBonus,
+  MissionRecord,
   MobileInputState,
   VehicleKind,
+  VehicleRecord,
+  WeatherType,
+  WifeMemoryState,
+  WorldRegionId,
 } from './types';
 
 // Module-level zero-GC math helpers
@@ -66,13 +93,16 @@ const _horseFollowVec = new THREE.Vector3();
 const _skyDay = new THREE.Color('#64b8ff');
 const _skyGolden = new THREE.Color('#f0b376');
 const _skyDusk = new THREE.Color('#3e5482');
+const _skyRain = new THREE.Color('#6d87a3');
 const _fogDay = new THREE.Color('#b0e0ff');
+const _fogRain = new THREE.Color('#8ea5bd');
 const _fogTmp = new THREE.Color();
 
 export interface RanchEngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onInteractMessage: (target: InteractableTarget) => void;
   onOpenMarketTab?: (tab: 'livestock' | 'farming' | 'vehicles' | 'construction') => void;
+  onOpenMissions?: () => void;
   onWebglError?: (err: string) => void;
 }
 
@@ -89,7 +119,10 @@ export class RanchEngine {
   private maxAnisotropy = 1;
 
   private playerRig!: PlayerRig;
+  private wifeRig!: WifeRig;
   private horseRig!: HorseRig;
+  private farmhouseDoorPivot!: THREE.Group;
+  private interior!: FarmhouseInteriorResult;
   private colliders: BoxCollider[] = [];
   private interactables: InteractableTarget[] = [];
   private liveAnimals: LiveAnimalInstance[] = [];
@@ -97,6 +130,8 @@ export class RanchEngine {
   private liveVehicles: LiveVehicleInstance[] = [];
   private clouds: CloudCluster[] = [];
   private waterMesh: THREE.Mesh | null = null;
+  private riverMesh: THREE.Mesh | null = null;
+  private worldVisuals: OpenWorldVisuals | null = null;
   private disposables: Array<{ dispose: () => void }> = [];
 
   private audio = new RanchAudio();
@@ -107,6 +142,20 @@ export class RanchEngine {
   private playerYaw = Math.PI;
   private isGrounded = true;
   private walkCycle = 0;
+  private interactAnimTimer = 0;
+  private blinkTimer = 3.2;
+
+  // Farmhouse Interior & Wife Companion state
+  private isIndoors = false;
+  private doorSwingTimer = 0;
+  private wifePos = new THREE.Vector3(INTERIOR_ORIGIN.x + 4.35, 0, INTERIOR_ORIGIN.z - 3.15);
+  private wifeYaw = Math.PI;
+  private wifeWalkCycle = 0;
+  private wifeBlinkTimer = 2.6;
+  private wifeWaveTimer = 0;
+  private wifeMemory: WifeMemoryState = createInitialWifeMemory();
+  private activeDialogue: DialogueSession | null = null;
+  private autoSaveAccum = 0;
 
   private health = 100;
   private stamina = 100;
@@ -161,6 +210,18 @@ export class RanchEngine {
   };
   private marketBonus: MarketDemandBonus = MARKET_DEMAND_POOL[0];
   private autoWaterAccum = 0;
+
+  // Stage 7 Missions, Weather & Open-World state
+  private weather: WeatherType = 'sunny';
+  private weatherTimer = 95;
+  private rainWaterAccum = 0;
+  private currentRegion: WorldRegionId = 'ranch';
+  private currentRegionLabel = "Grandpa's Ranch";
+  private discoveredRegions = new Set<WorldRegionId>(['ranch']);
+  private missions: MissionRecord[] = createInitialMissions();
+  private choresProduceDone = 0;
+  private choresWaterDone = 0;
+  private totalSalesEarned = 0;
 
   // Camera state
   private cameraMode: CameraMode = 'third-person';
@@ -274,8 +335,9 @@ export class RanchEngine {
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.maxAnisotropy = maxAniso;
-    const { waterMesh } = buildTerrain(this.scene, maxAniso, this.disposables);
+    const { waterMesh, riverMesh } = buildTerrain(this.scene, maxAniso, this.disposables);
     this.waterMesh = waterMesh;
+    this.riverMesh = riverMesh;
     this.clouds = buildFluffyClouds(this.scene, this.disposables);
     buildInstancedNature(this.scene, this.disposables);
 
@@ -283,8 +345,16 @@ export class RanchEngine {
     this.colliders = env.colliders;
     this.interactables = env.interactables;
     this.horseRig = env.horseRig;
+    this.farmhouseDoorPivot = env.farmhouseDoorPivot;
     this.horsePos.copy(this.horseRig.root.position);
     this.horseYaw = this.horseRig.visual.rotation.y;
+
+    this.interior = buildFarmhouseInterior(this.scene, maxAniso, this.disposables);
+    this.wifeRig = buildRealisticWifeCharacter(maxAniso, this.disposables);
+    this.wifeRig.root.position.copy(this.wifePos);
+    this.wifeRig.visual.rotation.y = this.wifeYaw;
+    this.wifeRig.root.visible = false;
+    this.scene.add(this.wifeRig.root);
 
     buildBlueprintBench(
       this.scene,
@@ -294,20 +364,25 @@ export class RanchEngine {
       this.interactables
     );
 
-    const fhInteract = this.interactables.find((i) => i.id === 'farmhouse');
-    if (fhInteract) {
-      fhInteract.actionLabel = 'Rest & Advance Day';
-    }
+    this.worldVisuals = buildOpenWorldExpansion(
+      this.scene,
+      maxAniso,
+      this.disposables,
+      this.colliders,
+      this.interactables
+    );
 
     this.liveAnimals = spawnStarterAnimals(this.scene, this.disposables);
     this.cropPlots = buildFarmingPlots(this.scene, this.disposables);
     this.liveVehicles = spawnStarterVehicles(this.scene, this.disposables);
 
-    this.playerRig = buildPlayerCharacter(this.disposables);
+    this.playerRig = buildRealisticPlayerCharacter(maxAniso, this.disposables);
     this.playerPos.y = groundHeightAt(this.playerPos.x, this.playerPos.z);
     this.playerRig.root.position.copy(this.playerPos);
     this.playerRig.visual.rotation.y = this.playerYaw;
     this.scene.add(this.playerRig.root);
+
+    this.loadSavedGame();
 
     this.camYaw = Math.PI;
     this.updateCamera(1);
@@ -449,6 +524,7 @@ export class RanchEngine {
   }
 
   public triggerJump(): void {
+    if (this.activeDialogue) return;
     this.audio.unlock();
     if (this.horseMounted) {
       if (this.horseGrounded && this.horseStamina >= 10) {
@@ -633,6 +709,7 @@ export class RanchEngine {
 
     const pType = inst.record.produceType;
     this.inventory[pType] += 1;
+    this.choresProduceDone += 1;
     inst.record.produceReady = false;
     inst.record.produceProgress = 0;
     inst.record.fed = false;
@@ -704,6 +781,7 @@ export class RanchEngine {
     const earned = count * unitPrice;
     this.inventory[key] -= count;
     this.money += earned;
+    this.totalSalesEarned += earned;
     this.audio.playInteractSound('coin');
     this.emitHud();
     return true;
@@ -730,6 +808,7 @@ export class RanchEngine {
     });
     if (total > 0) {
       this.money += total;
+      this.totalSalesEarned += total;
       this.audio.playInteractSound('coin');
       this.callbacks.onInteractMessage({
         id: 'sold_all_produce',
@@ -867,6 +946,8 @@ export class RanchEngine {
       this.horseHunger = Math.min(100, this.horseHunger + 25);
       this.horseThirst = Math.min(100, this.horseThirst + 25);
     }
+    this.wifeMemory.greetedToday = false;
+    this.wifeMemory.fedMealToday = false;
     this.marketBonus = MARKET_DEMAND_POOL[this.dayCount % MARKET_DEMAND_POOL.length];
     this.audio.playInteractSound('coin');
     this.callbacks.onInteractMessage({
@@ -879,6 +960,7 @@ export class RanchEngine {
       radius: 2,
       actionLabel: 'OK',
     });
+    this.saveGame(false);
     this.emitHud();
   }
 
@@ -894,10 +976,100 @@ export class RanchEngine {
       }
     }
     if (count > 0) {
+      this.choresWaterDone += count;
       this.audio.playInteractSound('crop');
       this.emitHud();
     }
     return count;
+  }
+
+  public setWeather(nextWeather: WeatherType): void {
+    this.weather = nextWeather;
+    this.weatherTimer = 95;
+    if (this.worldVisuals) {
+      this.worldVisuals.rainPoints.visible = nextWeather === 'rain';
+    }
+    const label =
+      nextWeather === 'rain' ? 'Country Rain' : nextWeather === 'breezy' ? 'Breezy Skies' : 'Clear Sunshine';
+    this.callbacks.onInteractMessage({
+      id: `weather_${nextWeather}`,
+      title: `Weather: ${label}`,
+      subtitle: nextWeather === 'rain' ? 'Crops Naturally Watered' : 'Open-World Forecast',
+      description:
+        nextWeather === 'rain'
+          ? 'Gentle countryside rain waters outdoor crop fields automatically.'
+          : 'Clear skies across the ranch and Willowbrook valley.',
+      soundType: 'wood',
+      position: this.playerPos,
+      radius: 2,
+      actionLabel: 'OK',
+    });
+    this.emitHud();
+  }
+
+  public claimMissionReward(missionId: string): boolean {
+    this.audio.unlock();
+    const m = this.missions.find((item) => item.id === missionId);
+    if (!m || !m.completed || m.claimed) return false;
+    m.claimed = true;
+    this.money += m.rewardMoney;
+    if (m.rewardGrass) {
+      this.inventory.grass += m.rewardGrass;
+    }
+    this.audio.playInteractSound('coin');
+    this.callbacks.onInteractMessage({
+      id: `mission_claim_${missionId}`,
+      title: `Mission Complete: +$${m.rewardMoney}`,
+      subtitle: m.title,
+      description: m.rewardGrass
+        ? `Claimed $${m.rewardMoney} and +${m.rewardGrass} Pasture Grass!`
+        : `Claimed $${m.rewardMoney} reward from ${m.giver}.`,
+      soundType: 'coin',
+      position: this.playerPos,
+      radius: 2,
+      actionLabel: 'OK',
+    });
+    this.emitHud();
+    return true;
+  }
+
+  public fastTravelTo(region: 'ranch' | 'willowbrook' | 'windmill' | 'pinecrest'): void {
+    if (this.isIndoors) {
+      this.exitFarmhouse();
+    }
+    if (this.activeVehicleId) {
+      this.exitVehicle();
+    }
+    const coords: Record<typeof region, { x: number; z: number; label: string }> = {
+      ranch: { x: 0, z: 6, label: "Grandpa's Ranch" },
+      willowbrook: { x: 2, z: 85, label: 'Willowbrook Village' },
+      windmill: { x: -48, z: -76, label: 'Old Windmill Hill' },
+      pinecrest: { x: 78, z: -30, label: 'Pinecrest Lookout' },
+    };
+    const dest = coords[region];
+    const y = Math.max(-0.28, walkableHeightAt(dest.x, dest.z));
+    if (this.horseMounted) {
+      this.horsePos.set(dest.x, y, dest.z);
+      this.horseVel.set(0, 0, 0);
+      this.horseRig.root.position.copy(this.horsePos);
+      this.playerPos.copy(this.horsePos);
+    } else {
+      this.playerPos.set(dest.x, y, dest.z);
+      this.playerVel.set(0, 0, 0);
+      this.playerRig.root.position.copy(this.playerPos);
+    }
+    this.updateCamera(1);
+    this.callbacks.onInteractMessage({
+      id: `travel_${region}`,
+      title: `Arrived at ${dest.label}`,
+      subtitle: 'Countryside Trail',
+      description: 'Welcome! Explore nearby landmarks, market stalls, or noticeboards.',
+      soundType: 'wood',
+      position: this.playerPos,
+      radius: 2,
+      actionLabel: 'OK',
+    });
+    this.emitHud();
   }
 
   private handlePlotInteraction(plotId: string): void {
@@ -966,6 +1138,7 @@ export class RanchEngine {
 
     if (!plot.record.watered && plot.record.crop) {
       plot.record.watered = true;
+      this.choresWaterDone += 1;
       plot.record.progress = Math.min(100, plot.record.progress + 30);
       if (plot.record.progress >= 100) {
         plot.record.stage = 'ready';
@@ -1183,7 +1356,7 @@ export class RanchEngine {
       const sideX = v.root.position.x + Math.cos(yaw) * 2.25;
       const sideZ = v.root.position.z - Math.sin(yaw) * 2.25;
       const resolved = this.resolveCollisions(sideX, sideZ, 0.42);
-      this.playerPos.set(resolved.x, Math.max(-0.28, groundHeightAt(resolved.x, resolved.z)), resolved.z);
+      this.playerPos.set(resolved.x, Math.max(-0.28, walkableHeightAt(resolved.x, resolved.z)), resolved.z);
       this.playerVel.set(0, 0, 0);
       this.playerYaw = yaw;
       this.playerRig.root.position.copy(this.playerPos);
@@ -1193,14 +1366,208 @@ export class RanchEngine {
     this.emitHud();
   }
 
+  public enterFarmhouse(): void {
+    if (this.isIndoors || this.horseMounted || this.activeVehicleId) return;
+    this.audio.unlock();
+    this.audio.playInteractSound('wood');
+    this.doorSwingTimer = 1.25;
+    this.isIndoors = true;
+    this.interior.root.visible = true;
+    this.wifeRig.root.visible = true;
+    this.scene.fog = null;
+    (this.scene.background as THREE.Color).set('#211812');
+
+    this.playerPos.set(INTERIOR_ORIGIN.x, INTERIOR_ORIGIN.y, INTERIOR_ORIGIN.z + 3.45);
+    this.playerVel.set(0, 0, 0);
+    this.playerYaw = Math.PI;
+    this.camYaw = 0;
+    this.camPitch = 0.22;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.visual.rotation.set(0, this.playerYaw, 0);
+    this.updateCamera(1);
+
+    if (!this.wifeMemory.greetedToday) {
+      this.wifeWaveTimer = 2.6;
+      this.callbacks.onInteractMessage({
+        id: 'wife_welcome_home',
+        title: `Welcome Home!`,
+        subtitle: `Claire · ${this.wifeMemory.activityLabel}`,
+        description: `Claire waves warmly from inside the farmhouse. Walk up and press E to chat or share a meal.`,
+        soundType: 'coin',
+        position: this.wifePos,
+        radius: 3,
+        actionLabel: 'Talk',
+      });
+    } else {
+      this.callbacks.onInteractMessage({
+        id: 'entered_farmhouse',
+        title: "Inside Grandpa's Farmhouse",
+        subtitle: 'Living Room · Kitchen · Bedroom',
+        description: 'Talk with Claire, cook at the kitchen stove, sleep in the bed, or use the front door to exit.',
+        soundType: 'wood',
+        position: this.playerPos,
+        radius: 2,
+        actionLabel: 'OK',
+      });
+    }
+    this.emitHud();
+  }
+
+  public exitFarmhouse(): void {
+    if (!this.isIndoors) return;
+    this.audio.unlock();
+    this.audio.playInteractSound('wood');
+    this.activeDialogue = null;
+    this.isIndoors = false;
+    this.doorSwingTimer = 1.25;
+    this.interior.root.visible = false;
+    this.wifeRig.root.visible = false;
+    this.scene.fog = new THREE.FogExp2('#b0e0ff', 0.0054);
+
+    const exitX = -15;
+    const exitZ = -6.5;
+    const exitY = Math.max(-0.28, walkableHeightAt(exitX, exitZ));
+    this.playerPos.set(exitX, exitY, exitZ);
+    this.playerVel.set(0, 0, 0);
+    this.playerYaw = 0;
+    this.camYaw = Math.PI;
+    this.camPitch = 0.28;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.visual.rotation.set(0, this.playerYaw, 0);
+    this.updateCamera(1);
+
+    this.callbacks.onInteractMessage({
+      id: 'exited_farmhouse',
+      title: 'Back on the Ranch',
+      subtitle: "Grandpa's Homestead",
+      description: 'Fresh countryside air awaits! Animals, fields, and Chestnut are outside.',
+      soundType: 'wood',
+      position: this.playerPos,
+      radius: 2,
+      actionLabel: 'OK',
+    });
+    this.emitHud();
+  }
+
+  private getWifeDialogueContext(): WifeDialogueContext {
+    return {
+      timeOfDayHours: this.timeOfDayHours,
+      dayCount: this.dayCount,
+      weather: this.weather,
+      animalCount: this.liveAnimals.length,
+      cropsGrowingOrReady: this.cropPlots.filter((p) => p.record.crop !== null).length,
+      inventory: { ...this.inventory },
+      builtCount: Object.values(this.builtStructures).filter(Boolean).length,
+    };
+  }
+
+  public openWifeDialogue(): void {
+    if (!this.isIndoors) return;
+    this.audio.unlock();
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.wifeMemory.conversationsCount += 1;
+    this.activeDialogue = buildDialogueSession(this.wifeMemory, this.getWifeDialogueContext());
+    this.wifeMemory.greetedToday = true;
+    this.audio.playInteractSound('coin');
+    this.emitHud();
+  }
+
+  public selectDialogueChoice(choiceId: string): void {
+    if (!this.activeDialogue) return;
+    this.audio.unlock();
+    const outcome = handleDialogueChoice(choiceId, this.wifeMemory, this.getWifeDialogueContext());
+
+    if (outcome.affectionDelta > 0) {
+      this.wifeMemory.affection = Math.min(100, this.wifeMemory.affection + outcome.affectionDelta);
+      this.wifeMemory.relationshipTier = getRelationshipTier(this.wifeMemory.affection);
+    }
+    if (outcome.topicTag && !this.wifeMemory.topicsDiscussed.includes(outcome.topicTag)) {
+      this.wifeMemory.topicsDiscussed.push(outcome.topicTag);
+    }
+    if (outcome.moodNote) {
+      this.wifeMemory.lastMoodNote = outcome.moodNote;
+    }
+    if (outcome.restoreMeal) {
+      this.wifeMemory.fedMealToday = true;
+      this.health = Math.min(100, this.health + 30);
+      this.stamina = Math.min(this.maxStamina, this.stamina + 45);
+      this.audio.playInteractSound('coin');
+    }
+    if (outcome.consumeGift && this.inventory[outcome.consumeGift] > 0) {
+      this.inventory[outcome.consumeGift] -= 1;
+      this.wifeMemory.giftsGiven += 1;
+      this.audio.playInteractSound('coin');
+    }
+
+    this.activeDialogue = outcome.session;
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public closeWifeDialogue(): void {
+    if (!this.activeDialogue) return;
+    this.activeDialogue = null;
+    this.emitHud();
+  }
+
   public triggerInteract(): void {
     this.audio.unlock();
+    if (this.activeDialogue) {
+      return;
+    }
     if (this.activeVehicleId) {
       this.exitVehicle();
       return;
     }
     if (this.horseMounted) {
       this.dismountHorse();
+      return;
+    }
+
+    this.interactAnimTimer = 0.42;
+
+    if (this.isIndoors) {
+      if (!this.nearbyTarget) return;
+      if (this.nearbyTarget.id === 'wife_claire') {
+        this.openWifeDialogue();
+        return;
+      }
+      if (this.nearbyTarget.id === 'interior_exit_door') {
+        this.exitFarmhouse();
+        return;
+      }
+      if (this.nearbyTarget.id === 'interior_bedroom_bed') {
+        this.restAtFarmhouse();
+        return;
+      }
+      if (this.nearbyTarget.id === 'interior_kitchen_stove') {
+        this.health = Math.min(100, this.health + 25);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 35);
+        this.audio.playInteractSound('coin');
+        this.callbacks.onInteractMessage({
+          id: 'kitchen_meal',
+          title: 'Warm Farmhouse Meal',
+          subtitle: '+25 Health · +35 Stamina',
+          description: 'Fresh soup and bread from the cast-iron stove restore your energy.',
+          soundType: 'coin',
+          position: this.playerPos,
+          radius: 2,
+          actionLabel: 'OK',
+        });
+        this.emitHud();
+        return;
+      }
+      if (this.nearbyTarget.id === 'interior_fireplace') {
+        this.stamina = Math.min(this.maxStamina, this.stamina + 12);
+        this.audio.playInteractSound('wood');
+        this.callbacks.onInteractMessage(this.nearbyTarget);
+        this.emitHud();
+        return;
+      }
+      this.audio.playInteractSound(this.nearbyTarget.soundType);
+      this.callbacks.onInteractMessage(this.nearbyTarget);
       return;
     }
 
@@ -1259,6 +1626,10 @@ export class RanchEngine {
     }
 
     if (this.nearbyTarget) {
+      if (this.nearbyTarget.id === 'farmhouse') {
+        this.enterFarmhouse();
+        return;
+      }
       if (this.nearbyTarget.id === 'horse_chestnut') {
         this.mountHorse();
         return;
@@ -1268,8 +1639,14 @@ export class RanchEngine {
         this.callbacks.onOpenMarketTab?.('construction');
         return;
       }
-      if (this.nearbyTarget.id === 'farmhouse') {
-        this.restAtFarmhouse();
+      if (this.nearbyTarget.id === 'mission_board' || this.nearbyTarget.id === 'village_noticeboard') {
+        this.audio.playInteractSound('wood');
+        this.callbacks.onOpenMissions?.();
+        return;
+      }
+      if (this.nearbyTarget.id === 'village_market') {
+        this.audio.playInteractSound('coin');
+        this.callbacks.onOpenMarketTab?.('livestock');
         return;
       }
       this.audio.playInteractSound(this.nearbyTarget.soundType);
@@ -1278,28 +1655,32 @@ export class RanchEngine {
   }
 
   public mountHorse(): void {
-    if (this.horseMounted) return;
+    if (this.horseMounted || this.isIndoors) return;
     this.horseMounted = true;
     this.horseFollowing = false;
     this.audio.playInteractSound('horse');
 
     // Seat player onto Chestnut's saddle
     this.horseRig.saddleSeat.add(this.playerRig.root);
-    this.playerRig.root.position.set(0, -0.58, 0);
+    this.playerRig.root.position.set(0, -0.62, -0.02);
     this.playerRig.visual.rotation.set(0, 0, 0);
     this.playerRig.visual.position.set(0, 0, 0);
     this.playerRig.shadowPlane.visible = false;
 
-    // Riding posture: legs straddle saddle, arms hold reins
-    this.playerRig.leftLegPivot.rotation.set(-0.55, 0, 0.34);
-    this.playerRig.rightLegPivot.rotation.set(-0.55, 0, -0.34);
-    this.playerRig.leftArmPivot.rotation.set(-0.62, 0, -0.12);
-    this.playerRig.rightArmPivot.rotation.set(-0.62, 0, 0.12);
+    // Realistic saddle posture: thighs straddle, knees flex cleanly into stirrups, forearms grip reins
+    this.playerRig.leftLegPivot.rotation.set(-0.78, 0, 0.38);
+    this.playerRig.rightLegPivot.rotation.set(-0.78, 0, -0.38);
+    this.playerRig.leftShinPivot.rotation.set(0.58, 0, 0);
+    this.playerRig.rightShinPivot.rotation.set(0.58, 0, 0);
+    this.playerRig.leftArmPivot.rotation.set(-0.45, 0, -0.14);
+    this.playerRig.rightArmPivot.rotation.set(-0.45, 0, 0.14);
+    this.playerRig.leftForearmPivot.rotation.set(-0.58, 0, 0);
+    this.playerRig.rightForearmPivot.rotation.set(-0.58, 0, 0);
 
     this.callbacks.onInteractMessage({
       id: 'horse_mounted',
       title: 'Mounted Chestnut',
-      subtitle: 'Stage 3 Riding Active',
+      subtitle: 'Realistic Riding Active',
       description:
         'Use WASD / Joystick to steer, Shift / Run to gallop, Space / Jump to leap fences, and E to dismount.',
       soundType: 'horse',
@@ -1321,7 +1702,7 @@ export class RanchEngine {
     const resolved = this.resolveCollisions(sideX, sideZ, 0.42);
     this.playerPos.set(
       resolved.x,
-      Math.max(-0.28, groundHeightAt(resolved.x, resolved.z)),
+      Math.max(-0.28, walkableHeightAt(resolved.x, resolved.z)),
       resolved.z
     );
     this.playerVel.set(0, 0, 0);
@@ -1334,8 +1715,12 @@ export class RanchEngine {
 
     this.playerRig.leftLegPivot.rotation.set(0, 0, 0);
     this.playerRig.rightLegPivot.rotation.set(0, 0, 0);
+    this.playerRig.leftShinPivot.rotation.set(0, 0, 0);
+    this.playerRig.rightShinPivot.rotation.set(0, 0, 0);
     this.playerRig.leftArmPivot.rotation.set(0, 0, 0);
     this.playerRig.rightArmPivot.rotation.set(0, 0, 0);
+    this.playerRig.leftForearmPivot.rotation.set(0, 0, 0);
+    this.playerRig.rightForearmPivot.rotation.set(0, 0, 0);
 
     this.emitHud();
   }
@@ -1424,21 +1809,35 @@ export class RanchEngine {
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimeMs) / 1000));
     this.lastTimeMs = now;
+    const elapsedSec = now / 1000;
 
     this.updateDayCycle(dt);
+    this.updateDoorAndHearth(dt, elapsedSec);
+
     if (this.activeVehicleId) {
       this.updateActiveVehicle(dt);
-      this.updateFreeHorse(dt, now / 1000);
+      this.updateFreeHorse(dt, elapsedSec);
     } else if (this.horseMounted) {
-      this.updateMountedHorse(dt, now / 1000);
+      this.updateMountedHorse(dt, elapsedSec);
     } else {
       this.updatePlayer(dt);
-      this.updateFreeHorse(dt, now / 1000);
+      if (!this.isIndoors) {
+        this.updateFreeHorse(dt, elapsedSec);
+      }
     }
-    this.updateAnimals(dt, now / 1000);
+
+    this.updateWife(dt, elapsedSec);
+    this.updateAnimals(dt, elapsedSec);
     this.updateCropPlots(dt);
+    this.updateOpenWorldAndMissions(dt, elapsedSec);
     this.updateCamera(dt);
     this.scanInteractables();
+
+    this.autoSaveAccum += dt;
+    if (this.autoSaveAccum >= 18) {
+      this.autoSaveAccum = 0;
+      this.saveGame(false);
+    }
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.08) {
@@ -1455,11 +1854,35 @@ export class RanchEngine {
     }
   };
 
+  private updateDoorAndHearth(dt: number, elapsedSec: number): void {
+    if (this.doorSwingTimer > 0) {
+      this.doorSwingTimer = Math.max(0, this.doorSwingTimer - dt);
+      const openAngle = Math.sin((this.doorSwingTimer / 1.25) * Math.PI) * 1.45;
+      if (this.farmhouseDoorPivot) {
+        this.farmhouseDoorPivot.rotation.y = -openAngle;
+      }
+      if (this.interior?.interiorDoorPivot) {
+        this.interior.interiorDoorPivot.rotation.y = openAngle;
+      }
+    } else {
+      if (this.farmhouseDoorPivot) this.farmhouseDoorPivot.rotation.y = 0;
+      if (this.interior?.interiorDoorPivot) this.interior.interiorDoorPivot.rotation.y = 0;
+    }
+
+    if (this.isIndoors && this.interior) {
+      const flicker = 1.2 + Math.sin(elapsedSec * 9.5) * 0.16 + Math.cos(elapsedSec * 14.3) * 0.09;
+      this.interior.hearthLight.intensity = flicker;
+      this.interior.emberMat.emissiveIntensity = 1.35 + Math.sin(elapsedSec * 7.2) * 0.25;
+    }
+  }
+
   private updateDayCycle(dt: number): void {
     this.timeOfDayHours += dt * (2 / 60);
     if (this.timeOfDayHours >= 24) {
       this.timeOfDayHours -= 24;
       this.dayCount += 1;
+      this.wifeMemory.greetedToday = false;
+      this.wifeMemory.fedMealToday = false;
       this.marketBonus = MARKET_DEMAND_POOL[this.dayCount % MARKET_DEMAND_POOL.length];
     }
 
@@ -1478,36 +1901,44 @@ export class RanchEngine {
     );
     this.sunLight.target.position.set(focusPos.x, 0, focusPos.z);
 
-    const dayLight = THREE.MathUtils.clamp(sunElev * 1.4, 0.15, 1);
-    this.sunLight.intensity = 0.4 + dayLight * 1.32;
-    this.hemiLight.intensity = 0.32 + dayLight * 0.53;
+    const isRain = this.weather === 'rain';
+    const dayLight = THREE.MathUtils.clamp(sunElev * 1.4, 0.15, 1) * (isRain ? 0.68 : 1.0);
+    this.sunLight.intensity = this.isIndoors ? 0.45 : 0.4 + dayLight * 1.32;
+    this.hemiLight.intensity = this.isIndoors ? 0.68 : 0.32 + dayLight * 0.53;
 
-    if (sunElev > 0.35) {
-      _fogTmp.copy(_skyDay);
-      (this.scene.background as THREE.Color).copy(_skyDay);
-      if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.copy(_fogDay);
-      }
-    } else if (sunElev > -0.05) {
-      const t = THREE.MathUtils.clamp((sunElev + 0.05) / 0.4, 0, 1);
-      _fogTmp.copy(_skyGolden).lerp(_skyDay, t);
-      (this.scene.background as THREE.Color).copy(_fogTmp);
-      if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.copy(_skyGolden).lerp(_fogDay, t);
-      }
-    } else {
-      const t = THREE.MathUtils.clamp((sunElev + 0.35) / 0.3, 0, 1);
-      _fogTmp.copy(_skyDusk).lerp(_skyGolden, t);
-      (this.scene.background as THREE.Color).copy(_fogTmp);
-      if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.copy(_fogTmp);
+    if (!this.isIndoors) {
+      if (sunElev > 0.35) {
+        _fogTmp.copy(_skyDay);
+        if (isRain) _fogTmp.lerp(_skyRain, 0.72);
+        (this.scene.background as THREE.Color).copy(_fogTmp);
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.color.copy(_fogDay);
+          if (isRain) this.scene.fog.color.lerp(_fogRain, 0.75);
+        }
+      } else if (sunElev > -0.05) {
+        const t = THREE.MathUtils.clamp((sunElev + 0.05) / 0.4, 0, 1);
+        _fogTmp.copy(_skyGolden).lerp(_skyDay, t);
+        if (isRain) _fogTmp.lerp(_skyRain, 0.65);
+        (this.scene.background as THREE.Color).copy(_fogTmp);
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.color.copy(_skyGolden).lerp(_skyDay, t);
+          if (isRain) this.scene.fog.color.lerp(_fogRain, 0.7);
+        }
+      } else {
+        const t = THREE.MathUtils.clamp((sunElev + 0.35) / 0.3, 0, 1);
+        _fogTmp.copy(_skyDusk).lerp(_skyGolden, t);
+        (this.scene.background as THREE.Color).copy(_fogTmp);
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.color.copy(_fogTmp);
+        }
       }
     }
 
+    const cloudSpeedMult = this.weather === 'breezy' ? 1.8 : this.weather === 'rain' ? 2.2 : 1.0;
     for (const c of this.clouds) {
-      c.group.position.x += c.speed * dt;
-      if (c.group.position.x > 130) {
-        c.group.position.x = -130;
+      c.group.position.x += c.speed * cloudSpeedMult * dt;
+      if (c.group.position.x > 165) {
+        c.group.position.x = -165;
       }
     }
   }
@@ -1534,7 +1965,10 @@ export class RanchEngine {
   }
 
   private updatePlayer(dt: number): void {
-    const { ix, iy, wantsSprint } = this.getInputAxes();
+    const rawAxes = this.getInputAxes();
+    const ix = this.activeDialogue ? 0 : rawAxes.ix;
+    const iy = this.activeDialogue ? 0 : rawAxes.iy;
+    const wantsSprint = this.activeDialogue ? false : rawAxes.wantsSprint;
 
     _forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw)).normalize();
     _right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw)).normalize();
@@ -1543,7 +1977,7 @@ export class RanchEngine {
     const hasInput = _moveDir.lengthSq() > 0.002;
     if (hasInput) _moveDir.normalize();
 
-    const isSprinting = wantsSprint && hasInput && this.stamina > 2;
+    const isSprinting = !this.isIndoors && wantsSprint && hasInput && this.stamina > 2;
 
     if (isSprinting) {
       this.stamina = Math.max(0, this.stamina - 18 * dt);
@@ -1552,7 +1986,7 @@ export class RanchEngine {
       this.stamina = Math.min(this.maxStamina, this.stamina + 14 * regenMult * dt);
     }
 
-    const targetSpeed = isSprinting ? 9.4 : 5.4;
+    const targetSpeed = this.isIndoors ? 3.8 : isSprinting ? 9.4 : 5.4;
     const targetVx = hasInput ? _moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? _moveDir.z * targetSpeed : 0;
 
@@ -1562,18 +1996,27 @@ export class RanchEngine {
 
     const nextX = this.playerPos.x + this.playerVel.x * dt;
     const nextZ = this.playerPos.z + this.playerVel.z * dt;
-    const resolved = this.resolveCollisions(nextX, nextZ, 0.42);
-    this.playerPos.x = resolved.x;
-    this.playerPos.z = resolved.z;
 
-    const dist = Math.hypot(this.playerPos.x, this.playerPos.z);
-    if (dist > PLAYABLE_RADIUS) {
-      const clampScale = PLAYABLE_RADIUS / dist;
-      this.playerPos.x *= clampScale;
-      this.playerPos.z *= clampScale;
+    let groundY: number;
+    if (this.isIndoors) {
+      const resolved = this.resolveInteriorCollisions(nextX, nextZ, 0.36, true);
+      this.playerPos.x = THREE.MathUtils.clamp(resolved.x, INTERIOR_BOUNDS.minX, INTERIOR_BOUNDS.maxX);
+      this.playerPos.z = THREE.MathUtils.clamp(resolved.z, INTERIOR_BOUNDS.minZ, INTERIOR_BOUNDS.maxZ);
+      groundY = INTERIOR_ORIGIN.y;
+    } else {
+      const resolved = this.resolveCollisions(nextX, nextZ, 0.42);
+      this.playerPos.x = resolved.x;
+      this.playerPos.z = resolved.z;
+
+      const dist = Math.hypot(this.playerPos.x, this.playerPos.z);
+      if (dist > PLAYABLE_RADIUS) {
+        const clampScale = PLAYABLE_RADIUS / dist;
+        this.playerPos.x *= clampScale;
+        this.playerPos.z *= clampScale;
+      }
+      groundY = Math.max(-0.28, walkableHeightAt(this.playerPos.x, this.playerPos.z));
     }
 
-    const groundY = Math.max(-0.28, groundHeightAt(this.playerPos.x, this.playerPos.z));
     this.playerPos.y += this.playerVel.y * dt;
     if (this.playerPos.y <= groundY) {
       this.playerPos.y = groundY;
@@ -1597,30 +2040,224 @@ export class RanchEngine {
     this.playerRig.visual.rotation.y = this.playerYaw;
     this.playerRig.shadowPlane.position.y = groundY - this.playerPos.y + 0.04;
 
+    // Realistic eye blinking
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= 0) {
+      this.blinkTimer = 3.1 + ((Math.abs(Math.sin(this.walkCycle)) * 1.8) % 2.2);
+    }
+    const lidRot = this.blinkTimer < 0.14 ? 0.25 : -0.35;
+    this.playerRig.leftEyelid.rotation.x = lidRot;
+    this.playerRig.rightEyelid.rotation.x = lidRot;
+
+    if (this.interactAnimTimer > 0) {
+      this.interactAnimTimer = Math.max(0, this.interactAnimTimer - dt);
+    }
+
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     if (!this.isGrounded) {
-      this.playerRig.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLegPivot.rotation.x, 0.5, 10, dt);
-      this.playerRig.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLegPivot.rotation.x, -0.4, 10, dt);
-      this.playerRig.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArmPivot.rotation.x, -0.8, 10, dt);
-      this.playerRig.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightArmPivot.rotation.x, -0.8, 10, dt);
+      this.playerRig.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLegPivot.rotation.x, -0.42, 10, dt);
+      this.playerRig.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLegPivot.rotation.x, 0.32, 10, dt);
+      this.playerRig.leftShinPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftShinPivot.rotation.x, 0.65, 10, dt);
+      this.playerRig.rightShinPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightShinPivot.rotation.x, 0.25, 10, dt);
+      this.playerRig.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArmPivot.rotation.x, -0.75, 10, dt);
+      this.playerRig.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightArmPivot.rotation.x, -0.75, 10, dt);
+      this.playerRig.leftForearmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftForearmPivot.rotation.x, -0.45, 10, dt);
+      this.playerRig.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightForearmPivot.rotation.x, -0.45, 10, dt);
     } else if (horizSpeed > 0.35) {
-      const freq = isSprinting ? 12.5 : 8.2;
-      const amp = isSprinting ? 0.68 : 0.44;
+      const freq = isSprinting ? 12.2 : 8.0;
+      const amp = isSprinting ? 0.64 : 0.42;
       this.walkCycle += dt * freq;
-      const swing = Math.sin(this.walkCycle) * amp;
+      const s = Math.sin(this.walkCycle);
+      const swing = s * amp;
       this.playerRig.leftLegPivot.rotation.x = swing;
       this.playerRig.rightLegPivot.rotation.x = -swing;
-      this.playerRig.leftArmPivot.rotation.x = -swing * 0.85;
-      this.playerRig.rightArmPivot.rotation.x = swing * 0.85;
-      this.playerRig.visual.position.y = Math.abs(Math.cos(this.walkCycle)) * 0.055;
+      this.playerRig.leftShinPivot.rotation.x = Math.max(0.05, Math.cos(this.walkCycle) * (isSprinting ? 0.72 : 0.44));
+      this.playerRig.rightShinPivot.rotation.x = Math.max(0.05, -Math.cos(this.walkCycle) * (isSprinting ? 0.72 : 0.44));
+
+      this.playerRig.leftArmPivot.rotation.x = -swing * 0.8;
+      this.playerRig.rightArmPivot.rotation.x = swing * 0.8;
+      this.playerRig.leftForearmPivot.rotation.x = isSprinting ? -0.82 : -0.34 - Math.max(0, swing) * 0.25;
+      this.playerRig.rightForearmPivot.rotation.x = isSprinting ? -0.82 : -0.34 - Math.max(0, -swing) * 0.25;
+      this.playerRig.torsoGroup.rotation.y = s * 0.08;
+      this.playerRig.visual.position.y = Math.abs(Math.cos(this.walkCycle)) * 0.05;
       this.audio.playFootstep(isSprinting);
     } else {
-      this.walkCycle += dt * 2.1;
+      this.walkCycle += dt * 2.0;
       this.playerRig.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLegPivot.rotation.x, 0, 10, dt);
       this.playerRig.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLegPivot.rotation.x, 0, 10, dt);
+      this.playerRig.leftShinPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftShinPivot.rotation.x, 0, 10, dt);
+      this.playerRig.rightShinPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightShinPivot.rotation.x, 0, 10, dt);
       this.playerRig.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArmPivot.rotation.x, Math.sin(this.walkCycle) * 0.04, 8, dt);
-      this.playerRig.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightArmPivot.rotation.x, -Math.sin(this.walkCycle) * 0.04, 8, dt);
+      this.playerRig.leftForearmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.leftForearmPivot.rotation.x, -0.14, 8, dt);
+
+      if (this.interactAnimTimer > 0) {
+        const reach = Math.sin((this.interactAnimTimer / 0.42) * Math.PI);
+        this.playerRig.rightArmPivot.rotation.x = -reach * 0.95;
+        this.playerRig.rightForearmPivot.rotation.x = -reach * 0.45;
+      } else {
+        this.playerRig.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightArmPivot.rotation.x, -Math.sin(this.walkCycle) * 0.04, 8, dt);
+        this.playerRig.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.playerRig.rightForearmPivot.rotation.x, -0.14, 8, dt);
+      }
+      this.playerRig.torsoGroup.rotation.y = THREE.MathUtils.damp(this.playerRig.torsoGroup.rotation.y, 0, 8, dt);
+      this.playerRig.torsoGroup.position.y = 0.96 + Math.sin(this.walkCycle) * 0.008;
       this.playerRig.visual.position.y = THREE.MathUtils.damp(this.playerRig.visual.position.y, 0, 8, dt);
+    }
+  }
+
+  private resolveInteriorCollisions(
+    x: number,
+    z: number,
+    radius: number,
+    collideWithWife = false
+  ): { x: number; z: number } {
+    let rx = x;
+    let rz = z;
+    if (this.interior) {
+      for (const c of this.interior.colliders) {
+        const closestX = THREE.MathUtils.clamp(rx, c.minX, c.maxX);
+        const closestZ = THREE.MathUtils.clamp(rz, c.minZ, c.maxZ);
+        const dx = rx - closestX;
+        const dz = rz - closestZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < radius * radius) {
+          const dist = Math.sqrt(distSq);
+          if (dist > 0.0001) {
+            const push = radius - dist;
+            rx += (dx / dist) * push;
+            rz += (dz / dist) * push;
+          } else {
+            rx += radius;
+          }
+        }
+      }
+    }
+    if (collideWithWife && this.isIndoors) {
+      const dx = rx - this.wifePos.x;
+      const dz = rz - this.wifePos.z;
+      const minDist = radius + 0.36;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minDist * minDist && dSq > 0.0001) {
+        const d = Math.sqrt(dSq);
+        const push = minDist - d;
+        rx += (dx / d) * push;
+        rz += (dz / d) * push;
+      }
+    }
+    return { x: rx, z: rz };
+  }
+
+  private updateWife(dt: number, elapsedSec: number): void {
+    const routine = getWifeRoutine(this.timeOfDayHours, elapsedSec);
+    this.wifeMemory.activity = routine.activity;
+    this.wifeMemory.activityLabel = routine.label;
+
+    if (this.wifeWaveTimer > 0) {
+      this.wifeWaveTimer = Math.max(0, this.wifeWaveTimer - dt);
+    }
+
+    const distToPlayer = Math.hypot(
+      this.playerPos.x - this.wifePos.x,
+      this.playerPos.z - this.wifePos.z
+    );
+    const shouldGreetOrTalk = this.isIndoors && (this.activeDialogue !== null || distToPlayer < 3.1);
+
+    let wifeMoving = false;
+    if (!shouldGreetOrTalk) {
+      const dx = routine.targetX - this.wifePos.x;
+      const dz = routine.targetZ - this.wifePos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.14) {
+        wifeMoving = true;
+        const step = Math.min(dist, 1.35 * dt);
+        const nextX = this.wifePos.x + (dx / dist) * step;
+        const nextZ = this.wifePos.z + (dz / dist) * step;
+        const resolved = this.resolveInteriorCollisions(nextX, nextZ, 0.34, false);
+        this.wifePos.x = THREE.MathUtils.clamp(resolved.x, INTERIOR_BOUNDS.minX, INTERIOR_BOUNDS.maxX);
+        this.wifePos.z = THREE.MathUtils.clamp(resolved.z, INTERIOR_BOUNDS.minZ, INTERIOR_BOUNDS.maxZ);
+        const targetYaw = Math.atan2(dx, dz);
+        let diff = targetYaw - this.wifeYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.wifeYaw += diff * Math.min(1, 7 * dt);
+      } else {
+        let diff = routine.facingYaw - this.wifeYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.wifeYaw += diff * Math.min(1, 5 * dt);
+      }
+    } else {
+      const targetYaw = Math.atan2(
+        this.playerPos.x - this.wifePos.x,
+        this.playerPos.z - this.wifePos.z
+      );
+      let diff = targetYaw - this.wifeYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.wifeYaw += diff * Math.min(1, 7 * dt);
+    }
+
+    this.wifePos.y = INTERIOR_ORIGIN.y;
+    this.wifeRig.root.position.copy(this.wifePos);
+    this.wifeRig.visual.rotation.y = this.wifeYaw;
+
+    // Blinking
+    this.wifeBlinkTimer -= dt;
+    if (this.wifeBlinkTimer <= 0) {
+      this.wifeBlinkTimer = 2.8 + (Math.abs(Math.sin(elapsedSec)) * 2.0);
+    }
+    const wLidRot = this.wifeBlinkTimer < 0.13 ? 0.25 : -0.35;
+    this.wifeRig.leftEyelid.rotation.x = wLidRot;
+    this.wifeRig.rightEyelid.rotation.x = wLidRot;
+
+    const w = this.wifeRig;
+    if (wifeMoving) {
+      this.wifeWalkCycle += dt * 6.8;
+      const swing = Math.sin(this.wifeWalkCycle) * 0.34;
+      w.leftLegPivot.rotation.x = swing;
+      w.rightLegPivot.rotation.x = -swing;
+      w.leftShinPivot.rotation.x = Math.max(0.04, Math.cos(this.wifeWalkCycle) * 0.36);
+      w.rightShinPivot.rotation.x = Math.max(0.04, -Math.cos(this.wifeWalkCycle) * 0.36);
+      w.leftArmPivot.rotation.x = -swing * 0.65;
+      w.rightArmPivot.rotation.x = swing * 0.65;
+      w.leftForearmPivot.rotation.x = -0.22;
+      w.rightForearmPivot.rotation.x = -0.22;
+      w.visual.position.y = Math.abs(Math.cos(this.wifeWalkCycle)) * 0.032;
+    } else {
+      w.leftLegPivot.rotation.x = THREE.MathUtils.damp(w.leftLegPivot.rotation.x, 0, 8, dt);
+      w.rightLegPivot.rotation.x = THREE.MathUtils.damp(w.rightLegPivot.rotation.x, 0, 8, dt);
+      w.leftShinPivot.rotation.x = THREE.MathUtils.damp(w.leftShinPivot.rotation.x, 0, 8, dt);
+      w.rightShinPivot.rotation.x = THREE.MathUtils.damp(w.rightShinPivot.rotation.x, 0, 8, dt);
+      w.visual.position.y = THREE.MathUtils.damp(w.visual.position.y, 0, 8, dt);
+
+      if (this.wifeWaveTimer > 0) {
+        w.rightArmPivot.rotation.set(-0.6, 0, 2.1 + Math.sin(elapsedSec * 9.5) * 0.28);
+        w.rightForearmPivot.rotation.x = -0.35;
+        w.leftArmPivot.rotation.set(0.05, 0, 0);
+        w.leftForearmPivot.rotation.x = -0.15;
+      } else if (shouldGreetOrTalk) {
+        const talkGesture = Math.sin(elapsedSec * 3.4) * 0.14;
+        w.rightArmPivot.rotation.set(-0.38 + talkGesture, 0, 0.05);
+        w.rightForearmPivot.rotation.x = -0.48 - talkGesture * 0.5;
+        w.leftArmPivot.rotation.set(-0.22 - talkGesture * 0.5, 0, -0.05);
+        w.leftForearmPivot.rotation.x = -0.36;
+        w.headGroup.rotation.y = Math.sin(elapsedSec * 1.8) * 0.08;
+      } else if (routine.activity === 'cooking' || routine.activity === 'supper') {
+        w.rightArmPivot.rotation.set(-0.65, 0, 0);
+        w.rightForearmPivot.rotation.set(-0.55, Math.sin(elapsedSec * 4.5) * 0.25, 0);
+        w.leftArmPivot.rotation.set(-0.42, 0, 0);
+        w.leftForearmPivot.rotation.set(-0.4, 0, 0);
+      } else if (routine.activity === 'cleaning') {
+        w.rightArmPivot.rotation.set(-0.5 + Math.sin(elapsedSec * 4.2) * 0.25, 0, 0);
+        w.rightForearmPivot.rotation.x = -0.4;
+        w.leftArmPivot.rotation.set(-0.12, 0, 0);
+        w.leftForearmPivot.rotation.x = -0.25;
+      } else {
+        w.rightArmPivot.rotation.set(Math.sin(elapsedSec * 1.4) * 0.04, 0, 0);
+        w.leftArmPivot.rotation.set(-Math.sin(elapsedSec * 1.4) * 0.04, 0, 0);
+        w.rightForearmPivot.rotation.set(-0.25, 0, 0);
+        w.leftForearmPivot.rotation.set(-0.25, 0, 0);
+      }
+      w.torsoGroup.position.y = 0.88 + Math.sin(elapsedSec * 2.1) * 0.007;
     }
   }
 
@@ -1662,7 +2299,7 @@ export class RanchEngine {
     const nextX = this.horsePos.x + this.horseVel.x * dt;
     const nextZ = this.horsePos.z + this.horseVel.z * dt;
     // Allow jumping cleanly over fences (when airborne above 0.85m above ground)
-    const groundAhead = groundHeightAt(nextX, nextZ);
+    const groundAhead = walkableHeightAt(nextX, nextZ);
     const jumpingOverFence = !this.horseGrounded && this.horsePos.y - groundAhead > 0.85;
     const resolved = jumpingOverFence
       ? { x: nextX, z: nextZ }
@@ -1677,7 +2314,7 @@ export class RanchEngine {
       this.horsePos.z *= clampScale;
     }
 
-    const groundY = Math.max(-0.28, groundHeightAt(this.horsePos.x, this.horsePos.z));
+    const groundY = Math.max(-0.28, walkableHeightAt(this.horsePos.x, this.horsePos.z));
     this.horsePos.y += this.horseVel.y * dt;
     if (this.horsePos.y <= groundY) {
       this.horsePos.y = groundY;
@@ -1747,7 +2384,7 @@ export class RanchEngine {
     this.horsePos.x = resolved.x;
     this.horsePos.z = resolved.z;
 
-    const groundY = Math.max(-0.28, groundHeightAt(this.horsePos.x, this.horsePos.z));
+    const groundY = Math.max(-0.28, walkableHeightAt(this.horsePos.x, this.horsePos.z));
     this.horsePos.y = THREE.MathUtils.damp(this.horsePos.y, groundY, 12, dt);
 
     this.horseRig.root.position.copy(this.horsePos);
@@ -1768,11 +2405,15 @@ export class RanchEngine {
   ): void {
     const h = this.horseRig;
     if (!this.horseGrounded) {
-      // Athletic jump pose
-      h.flLegPivot.rotation.x = THREE.MathUtils.damp(h.flLegPivot.rotation.x, -0.78, 12, dt);
-      h.frLegPivot.rotation.x = THREE.MathUtils.damp(h.frLegPivot.rotation.x, -0.72, 12, dt);
+      // Athletic jump pose with knee/hock flexion
+      h.flLegPivot.rotation.x = THREE.MathUtils.damp(h.flLegPivot.rotation.x, -0.82, 12, dt);
+      h.frLegPivot.rotation.x = THREE.MathUtils.damp(h.frLegPivot.rotation.x, -0.76, 12, dt);
       h.blLegPivot.rotation.x = THREE.MathUtils.damp(h.blLegPivot.rotation.x, 0.72, 12, dt);
       h.brLegPivot.rotation.x = THREE.MathUtils.damp(h.brLegPivot.rotation.x, 0.78, 12, dt);
+      h.flLowerPivot.rotation.x = THREE.MathUtils.damp(h.flLowerPivot.rotation.x, 1.05, 12, dt);
+      h.frLowerPivot.rotation.x = THREE.MathUtils.damp(h.frLowerPivot.rotation.x, 1.05, 12, dt);
+      h.blLowerPivot.rotation.x = THREE.MathUtils.damp(h.blLowerPivot.rotation.x, -0.45, 12, dt);
+      h.brLowerPivot.rotation.x = THREE.MathUtils.damp(h.brLowerPivot.rotation.x, -0.45, 12, dt);
       h.bodyGroup.rotation.x = THREE.MathUtils.damp(
         h.bodyGroup.rotation.x,
         THREE.MathUtils.clamp(-this.horseVel.y * 0.035, -0.25, 0.25),
@@ -1784,29 +2425,38 @@ export class RanchEngine {
 
     if (horizSpeed > 0.4) {
       const freq = isGallop ? 15.0 : 8.5;
-      const amp = isGallop ? 0.72 : 0.45;
+      const amp = isGallop ? 0.7 : 0.44;
       this.horseGaitCycle += dt * freq;
 
       if (isGallop) {
-        // Canter / gallop paired front-back leg waves
-        const front = Math.sin(this.horseGaitCycle) * amp;
-        const back = Math.sin(this.horseGaitCycle + 2.1) * amp;
-        h.flLegPivot.rotation.x = front;
-        h.frLegPivot.rotation.x = Math.sin(this.horseGaitCycle + 0.35) * amp;
-        h.blLegPivot.rotation.x = back;
-        h.brLegPivot.rotation.x = Math.sin(this.horseGaitCycle + 2.45) * amp;
+        const pFL = this.horseGaitCycle;
+        const pFR = this.horseGaitCycle + 0.38;
+        const pBL = this.horseGaitCycle + 2.15;
+        const pBR = this.horseGaitCycle + 2.52;
+        h.flLegPivot.rotation.x = Math.sin(pFL) * amp;
+        h.frLegPivot.rotation.x = Math.sin(pFR) * amp;
+        h.blLegPivot.rotation.x = Math.sin(pBL) * amp;
+        h.brLegPivot.rotation.x = Math.sin(pBR) * amp;
+        h.flLowerPivot.rotation.x = Math.max(0, Math.cos(pFL) * 0.85);
+        h.frLowerPivot.rotation.x = Math.max(0, Math.cos(pFR) * 0.85);
+        h.blLowerPivot.rotation.x = -Math.max(0, Math.cos(pBL) * 0.55);
+        h.brLowerPivot.rotation.x = -Math.max(0, Math.cos(pBR) * 0.55);
         h.bodyGroup.position.y = Math.abs(Math.sin(this.horseGaitCycle)) * 0.11;
         h.bodyGroup.rotation.x = Math.cos(this.horseGaitCycle) * 0.08;
-        h.headPivot.rotation.x = Math.sin(this.horseGaitCycle) * 0.12;
+        h.headPivot.rotation.x = Math.sin(this.horseGaitCycle) * 0.11;
         h.tailPivot.rotation.x = 0.55 + Math.sin(this.horseGaitCycle * 2) * 0.12;
       } else {
-        // Walk / trot diagonal stride
         const s = Math.sin(this.horseGaitCycle) * amp;
+        const c = Math.cos(this.horseGaitCycle);
         h.flLegPivot.rotation.x = s;
         h.brLegPivot.rotation.x = s;
         h.frLegPivot.rotation.x = -s;
         h.blLegPivot.rotation.x = -s;
-        h.bodyGroup.position.y = Math.abs(Math.cos(this.horseGaitCycle)) * 0.045;
+        h.flLowerPivot.rotation.x = Math.max(0, c * 0.5);
+        h.frLowerPivot.rotation.x = Math.max(0, -c * 0.5);
+        h.blLowerPivot.rotation.x = -Math.max(0, -c * 0.35);
+        h.brLowerPivot.rotation.x = -Math.max(0, c * 0.35);
+        h.bodyGroup.position.y = Math.abs(c) * 0.042;
         h.bodyGroup.rotation.x = THREE.MathUtils.damp(h.bodyGroup.rotation.x, 0, 10, dt);
         h.headPivot.rotation.x = Math.sin(this.horseGaitCycle * 2) * 0.06;
         h.tailPivot.rotation.x = 0.15;
@@ -1816,14 +2466,17 @@ export class RanchEngine {
         this.audio.playHoofstep(isGallop);
       }
     } else {
-      // Calm idle breathing & tail swish
       h.flLegPivot.rotation.x = THREE.MathUtils.damp(h.flLegPivot.rotation.x, 0, 10, dt);
       h.frLegPivot.rotation.x = THREE.MathUtils.damp(h.frLegPivot.rotation.x, 0, 10, dt);
       h.blLegPivot.rotation.x = THREE.MathUtils.damp(h.blLegPivot.rotation.x, 0, 10, dt);
       h.brLegPivot.rotation.x = THREE.MathUtils.damp(h.brLegPivot.rotation.x, 0, 10, dt);
+      h.flLowerPivot.rotation.x = THREE.MathUtils.damp(h.flLowerPivot.rotation.x, 0, 10, dt);
+      h.frLowerPivot.rotation.x = THREE.MathUtils.damp(h.frLowerPivot.rotation.x, 0, 10, dt);
+      h.blLowerPivot.rotation.x = THREE.MathUtils.damp(h.blLowerPivot.rotation.x, 0, 10, dt);
+      h.brLowerPivot.rotation.x = THREE.MathUtils.damp(h.brLowerPivot.rotation.x, 0, 10, dt);
       h.bodyGroup.position.y = THREE.MathUtils.damp(h.bodyGroup.position.y, 0, 8, dt);
       h.bodyGroup.rotation.x = THREE.MathUtils.damp(h.bodyGroup.rotation.x, 0, 8, dt);
-      h.headPivot.rotation.x = Math.sin(elapsedSec * 1.1) * 0.12;
+      h.headPivot.rotation.x = Math.sin(elapsedSec * 1.1) * 0.1;
       h.tailPivot.rotation.x = 0;
       h.tailPivot.rotation.z = Math.sin(elapsedSec * 3.1) * 0.22;
     }
@@ -1929,7 +2582,7 @@ export class RanchEngine {
 
     v.root.position.x = THREE.MathUtils.clamp(resolved.x, -PLAYABLE_RADIUS, PLAYABLE_RADIUS);
     v.root.position.z = THREE.MathUtils.clamp(resolved.z, -PLAYABLE_RADIUS, PLAYABLE_RADIUS);
-    const groundY = Math.max(-0.28, groundHeightAt(v.root.position.x, v.root.position.z));
+    const groundY = Math.max(-0.28, walkableHeightAt(v.root.position.x, v.root.position.z));
     v.root.position.y = groundY;
 
     // Wheel rotation & gentle engine/suspension lean
@@ -1958,7 +2611,7 @@ export class RanchEngine {
         const linkDist = tr.hitchFrontOffset + 0.4;
         tr.root.position.x = hitchX - Math.sin(trYaw) * linkDist;
         tr.root.position.z = hitchZ - Math.cos(trYaw) * linkDist;
-        tr.root.position.y = Math.max(-0.28, groundHeightAt(tr.root.position.x, tr.root.position.z));
+        tr.root.position.y = Math.max(-0.28, walkableHeightAt(tr.root.position.x, tr.root.position.z));
         for (const w of tr.wheels) {
           w.rotation.x += wheelDelta;
         }
@@ -2147,6 +2800,111 @@ export class RanchEngine {
     }
   }
 
+  private updateOpenWorldAndMissions(dt: number, t: number): void {
+    if (this.worldVisuals) {
+      const sailSpeed = this.weather === 'breezy' ? 1.55 : this.weather === 'rain' ? 1.85 : 0.95;
+      this.worldVisuals.windmillSails.rotation.z += dt * sailSpeed;
+
+      // Dynamic rain particles around active position
+      if (this.weather === 'rain') {
+        this.worldVisuals.rainPoints.visible = true;
+        this.worldVisuals.rainPoints.position.set(this.playerPos.x, this.playerPos.y, this.playerPos.z);
+        const arr = this.worldVisuals.rainPositions;
+        for (let i = 0; i < arr.length; i += 3) {
+          arr[i + 1] -= dt * 22;
+          if (arr[i + 1] < 0) {
+            arr[i + 1] = 22;
+          }
+        }
+        (this.worldVisuals.rainPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+        this.rainWaterAccum += dt;
+        if (this.rainWaterAccum >= 3.0) {
+          this.rainWaterAccum = 0;
+          for (const plot of this.cropPlots) {
+            if (plot.record.crop && plot.record.stage !== 'empty' && plot.record.stage !== 'ready' && !plot.record.watered) {
+              plot.record.watered = true;
+              syncCropPlotVisual(plot);
+            }
+          }
+        }
+      } else {
+        this.worldVisuals.rainPoints.visible = false;
+      }
+    }
+
+    if (this.riverMesh) {
+      this.riverMesh.position.y = -0.38 + Math.sin(t * 1.8) * 0.025;
+    }
+
+    // Gentle autonomous weather cycle
+    this.weatherTimer -= dt;
+    if (this.weatherTimer <= 0) {
+      const order: WeatherType[] = ['sunny', 'breezy', 'rain'];
+      const next = order[(order.indexOf(this.weather) + 1) % order.length];
+      this.setWeather(next);
+    }
+
+    // Region discovery check (skip while indoors)
+    if (!this.isIndoors) {
+      const region = detectRegionAt(this.playerPos.x, this.playerPos.z);
+      this.currentRegion = region.id;
+      this.currentRegionLabel = region.label;
+      if (!this.discoveredRegions.has(region.id)) {
+        this.discoveredRegions.add(region.id);
+        this.audio.playInteractSound('coin');
+        this.callbacks.onInteractMessage({
+          id: `discover_${region.id}`,
+          title: `Discovered ${region.label}!`,
+          subtitle: `${this.discoveredRegions.size}/${WORLD_REGIONS.length} Regions`,
+          description: region.description,
+          soundType: 'coin',
+          position: this.playerPos,
+          radius: 3,
+          actionLabel: 'Explore',
+        });
+      }
+    }
+
+    // Mission progress sync
+    const hasUpgradeOrBuild =
+      this.upgrades.farmhouse > 1 ||
+      this.upgrades.barn > 1 ||
+      this.upgrades.stable > 1 ||
+      Object.values(this.builtStructures).some(Boolean);
+
+    const progressMap: Record<string, number> = {
+      m_chores: Math.min(2, this.choresProduceDone) + Math.min(2, this.choresWaterDone),
+      m_village: this.discoveredRegions.has('willowbrook') ? 1 : 0,
+      m_sales: Math.min(160, this.totalSalesEarned),
+      m_build: hasUpgradeOrBuild ? 1 : 0,
+      m_explore:
+        (this.discoveredRegions.has('windmill') ? 1 : 0) +
+        (this.discoveredRegions.has('pinecrest') ? 1 : 0),
+      m_tycoon: Math.min(12, this.liveAnimals.length),
+    };
+
+    for (const m of this.missions) {
+      if (progressMap[m.id] !== undefined) {
+        m.progress = Math.min(m.target, progressMap[m.id]);
+      }
+      if (!m.completed && m.progress >= m.target) {
+        m.completed = true;
+        this.audio.playInteractSound('coin');
+        this.callbacks.onInteractMessage({
+          id: `mission_ready_${m.id}`,
+          title: `Mission Ready: ${m.title}`,
+          subtitle: `Reward +$${m.rewardMoney}`,
+          description: 'Open Missions & Map (M) to claim your coin reward!',
+          soundType: 'coin',
+          position: this.playerPos,
+          radius: 2,
+          actionLabel: 'Claim',
+        });
+      }
+    }
+  }
+
   private updateCamera(dt: number): void {
     const activeVeh = this.activeVehicleId
       ? this.liveVehicles.find((v) => v.record.id === this.activeVehicleId)
@@ -2154,10 +2912,35 @@ export class RanchEngine {
     const focus = activeVeh ? activeVeh.root.position : this.horseMounted ? this.horsePos : this.playerPos;
     const vehSpeedKmh = activeVeh ? Math.abs(activeVeh.speedMs * 3.6) : 0;
     const isHighSpeed = (this.horseMounted && this.horseSpeedKmh > 28) || vehSpeedKmh > 32;
-    const targetFov = isHighSpeed ? 70 : 62;
+    const targetFov = isHighSpeed ? 70 : this.isIndoors ? 58 : 62;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
+    }
+
+    if (this.isIndoors && this.activeDialogue && this.cameraMode === 'third-person') {
+      // Frame Claire warmly above the bottom dialogue bar
+      const toPlayerX = this.playerPos.x - this.wifePos.x;
+      const toPlayerZ = this.playerPos.z - this.wifePos.z;
+      const len = Math.max(0.01, Math.hypot(toPlayerX, toPlayerZ));
+      const nx = toPlayerX / len;
+      const nz = toPlayerZ / len;
+      const desiredX = THREE.MathUtils.clamp(
+        this.wifePos.x + nx * 1.95 - nz * 0.55,
+        INTERIOR_ORIGIN.x - 5.9,
+        INTERIOR_ORIGIN.x + 5.9
+      );
+      const desiredZ = THREE.MathUtils.clamp(
+        this.wifePos.z + nz * 1.95 + nx * 0.55,
+        INTERIOR_ORIGIN.z - 4.4,
+        INTERIOR_ORIGIN.z + 4.4
+      );
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 8, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 1.56, 8, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 8, dt);
+      _camTarget.set(this.wifePos.x, 1.32, this.wifePos.z);
+      this.camera.lookAt(_camTarget);
+      return;
     }
 
     if (this.cameraMode === 'first-person') {
@@ -2175,21 +2958,34 @@ export class RanchEngine {
       this.camera.lookAt(_camTarget);
     } else {
       const pivotX = focus.x;
-      const pivotY = focus.y + (activeVeh ? 2.0 : this.horseMounted ? 1.85 : 1.45);
+      const pivotY = focus.y + (activeVeh ? 2.0 : this.horseMounted ? 1.85 : 1.42);
       const pivotZ = focus.z;
 
-      const effectiveDist = activeVeh
+      const effectiveDist = this.isIndoors
+        ? Math.min(this.camDistance, 3.15)
+        : activeVeh
         ? this.camDistance + 2.4
         : this.horseMounted
         ? this.camDistance + 1.4
         : this.camDistance;
-      const horizDist = Math.cos(this.camPitch) * effectiveDist;
-      const vertDist = Math.sin(this.camPitch) * effectiveDist;
+      const clampedPitch = this.isIndoors
+        ? THREE.MathUtils.clamp(this.camPitch, -0.1, 0.55)
+        : this.camPitch;
+      const horizDist = Math.cos(clampedPitch) * effectiveDist;
+      const vertDist = Math.sin(clampedPitch) * effectiveDist;
 
-      const rawCamX = pivotX + Math.sin(this.camYaw) * horizDist;
-      const rawCamZ = pivotZ + Math.cos(this.camYaw) * horizDist;
-      const minCamGround = groundHeightAt(rawCamX, rawCamZ) + 0.65;
-      const rawCamY = Math.max(minCamGround, pivotY + vertDist);
+      let rawCamX = pivotX + Math.sin(this.camYaw) * horizDist;
+      let rawCamZ = pivotZ + Math.cos(this.camYaw) * horizDist;
+      let rawCamY: number;
+
+      if (this.isIndoors) {
+        rawCamX = THREE.MathUtils.clamp(rawCamX, INTERIOR_ORIGIN.x - 5.95, INTERIOR_ORIGIN.x + 5.95);
+        rawCamZ = THREE.MathUtils.clamp(rawCamZ, INTERIOR_ORIGIN.z - 4.45, INTERIOR_ORIGIN.z + 4.45);
+        rawCamY = THREE.MathUtils.clamp(pivotY + vertDist, 0.72, 3.25);
+      } else {
+        const minCamGround = groundHeightAt(rawCamX, rawCamZ) + 0.65;
+        rawCamY = Math.max(minCamGround, pivotY + vertDist);
+      }
 
       _desiredCam.set(rawCamX, rawCamY, rawCamZ);
       const dampLambda = dt >= 1 ? 100 : 12;
@@ -2197,13 +2993,13 @@ export class RanchEngine {
       this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _desiredCam.y, dampLambda, dt);
       this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _desiredCam.z, dampLambda, dt);
 
-      _camTarget.set(pivotX, pivotY + 0.15, pivotZ);
+      _camTarget.set(pivotX, pivotY + 0.12, pivotZ);
       this.camera.lookAt(_camTarget);
     }
   }
 
   private scanInteractables(): void {
-    if (this.horseMounted || this.activeVehicleId) {
+    if (this.horseMounted || this.activeVehicleId || this.activeDialogue) {
       this.nearbyTarget = null;
       this.nearbyDynamicKind = null;
       return;
@@ -2216,6 +3012,34 @@ export class RanchEngine {
       | { type: 'vehicle'; vehicleId: string }
       | null = null;
     let bestDist = Infinity;
+
+    if (this.isIndoors) {
+      const wifeDist = this.playerPos.distanceTo(this.wifePos);
+      if (wifeDist <= 2.65) {
+        bestDist = wifeDist;
+        closest = {
+          id: 'wife_claire',
+          title: `${this.wifeMemory.name} (${this.wifeMemory.relationshipTier})`,
+          subtitle: this.wifeMemory.activityLabel,
+          description: this.wifeMemory.lastMoodNote,
+          soundType: 'coin',
+          position: this.wifePos,
+          radius: 2.65,
+          actionLabel: 'Talk to Claire',
+          dynamic: true,
+        };
+      }
+      for (const item of this.interior.interactables) {
+        const dist = this.playerPos.distanceTo(item.position);
+        if (dist <= item.radius && dist < bestDist) {
+          bestDist = dist;
+          closest = item;
+        }
+      }
+      this.nearbyTarget = closest;
+      this.nearbyDynamicKind = null;
+      return;
+    }
 
     for (const item of this.interactables) {
       const dist = this.playerPos.distanceTo(item.position);
@@ -2343,6 +3167,7 @@ export class RanchEngine {
       cameraMode: this.cameraMode,
       isSprinting: wantsSprint && (this.horseMounted ? this.horseStamina > 2 : this.stamina > 2),
       isGrounded: this.horseMounted ? this.horseGrounded : this.isGrounded,
+      isIndoors: this.isIndoors,
       nearbyPrompt: activeVeh
         ? { id: 'exit_vehicle', title: activeVeh.record.name, actionLabel: 'Exit Vehicle' }
         : this.horseMounted
@@ -2355,6 +3180,11 @@ export class RanchEngine {
           }
         : null,
       nearbyAnimal: nearbyAnimalInst ? { ...nearbyAnimalInst.record } : null,
+      wife: {
+        ...this.wifeMemory,
+        topicsDiscussed: [...this.wifeMemory.topicsDiscussed],
+      },
+      dialogue: this.activeDialogue ? { ...this.activeDialogue, choices: [...this.activeDialogue.choices] } : null,
       horse: {
         name: 'Chestnut',
         mounted: this.horseMounted,
@@ -2397,13 +3227,237 @@ export class RanchEngine {
         built: { ...this.builtStructures },
         marketBonus: { ...this.marketBonus },
       },
+      openWorld: {
+        currentRegion: this.currentRegion,
+        currentRegionLabel: this.currentRegionLabel,
+        discoveredRegions: Array.from(this.discoveredRegions),
+        weather: this.weather,
+        missions: this.missions.map((m) => ({ ...m })),
+        totalSalesEarned: this.totalSalesEarned,
+      },
       playerX: Math.round(this.playerPos.x),
       playerZ: Math.round(this.playerPos.z),
       pointerLocked: this.pointerLocked,
     });
   }
 
+  public saveGame(manual = false): void {
+    try {
+      const payload = {
+        version: 2,
+        money: this.money,
+        dayCount: this.dayCount,
+        timeOfDayHours: this.timeOfDayHours,
+        health: this.health,
+        stamina: this.stamina,
+        maxStamina: this.maxStamina,
+        selectedSeed: this.selectedSeed,
+        inventory: this.inventory,
+        upgrades: this.upgrades,
+        builtStructures: this.builtStructures,
+        weather: this.weather,
+        discoveredRegions: Array.from(this.discoveredRegions),
+        missions: this.missions,
+        choresProduceDone: this.choresProduceDone,
+        choresWaterDone: this.choresWaterDone,
+        totalSalesEarned: this.totalSalesEarned,
+        horse: {
+          health: this.horseHealth,
+          stamina: this.horseStamina,
+          maxStamina: this.horseMaxStamina,
+          hunger: this.horseHunger,
+          thirst: this.horseThirst,
+        },
+        wifeMemory: this.wifeMemory,
+        plots: this.cropPlots.map((p) => p.record),
+        animals: this.liveAnimals.map((a) => a.record),
+        vehicles: this.liveVehicles.map((v) => v.record),
+      };
+      window.localStorage.setItem('ranch_life_sim_save_v1', JSON.stringify(payload));
+      if (manual) {
+        this.audio.playInteractSound('coin');
+        this.callbacks.onInteractMessage({
+          id: 'manual_save_ok',
+          title: 'Ranch Progress Saved',
+          subtitle: `Day ${this.dayCount} · $${this.money}`,
+          description: 'Your ranch, animals, crops, vehicles, and Claire’s memories are saved locally.',
+          soundType: 'coin',
+          position: this.playerPos,
+          radius: 2,
+          actionLabel: 'OK',
+        });
+      }
+    } catch {
+      // Ignore storage quota / restricted iframe storage errors cleanly
+    }
+  }
+
+  private loadSavedGame(): void {
+    try {
+      const raw = window.localStorage.getItem('ranch_life_sim_save_v1');
+      if (!raw) return;
+      const data = JSON.parse(raw) as {
+        money?: number;
+        dayCount?: number;
+        timeOfDayHours?: number;
+        health?: number;
+        stamina?: number;
+        maxStamina?: number;
+        selectedSeed?: CropType;
+        inventory?: InventoryState;
+        upgrades?: Record<BuildingUpgradeId, number>;
+        builtStructures?: Record<ConstructableStructureId, boolean>;
+        weather?: WeatherType;
+        discoveredRegions?: WorldRegionId[];
+        missions?: MissionRecord[];
+        choresProduceDone?: number;
+        choresWaterDone?: number;
+        totalSalesEarned?: number;
+        horse?: {
+          health: number;
+          stamina: number;
+          maxStamina: number;
+          hunger: number;
+          thirst: number;
+        };
+        wifeMemory?: WifeMemoryState;
+        plots?: CropPlotRecord[];
+        animals?: AnimalRecord[];
+        vehicles?: VehicleRecord[];
+      };
+
+      if (typeof data.money === 'number') this.money = data.money;
+      if (typeof data.dayCount === 'number') this.dayCount = data.dayCount;
+      if (typeof data.timeOfDayHours === 'number') this.timeOfDayHours = data.timeOfDayHours;
+      if (typeof data.health === 'number') this.health = data.health;
+      if (typeof data.maxStamina === 'number') this.maxStamina = data.maxStamina;
+      if (typeof data.stamina === 'number') this.stamina = Math.min(this.maxStamina, data.stamina);
+      if (data.selectedSeed) this.selectedSeed = data.selectedSeed;
+      if (data.inventory) Object.assign(this.inventory, data.inventory);
+      if (typeof data.choresProduceDone === 'number') this.choresProduceDone = data.choresProduceDone;
+      if (typeof data.choresWaterDone === 'number') this.choresWaterDone = data.choresWaterDone;
+      if (typeof data.totalSalesEarned === 'number') this.totalSalesEarned = data.totalSalesEarned;
+
+      if (data.upgrades) {
+        (['farmhouse', 'barn', 'stable'] as BuildingUpgradeId[]).forEach((bid) => {
+          const targetLv = data.upgrades?.[bid] ?? 1;
+          this.upgrades[bid] = targetLv;
+          for (let lv = 2; lv <= targetLv; lv++) {
+            applyBuildingUpgradeVisual(this.scene, bid, lv, this.maxAnisotropy, this.disposables);
+          }
+        });
+      }
+
+      if (data.builtStructures) {
+        (Object.keys(this.builtStructures) as ConstructableStructureId[]).forEach((sid) => {
+          if (data.builtStructures?.[sid]) {
+            this.builtStructures[sid] = true;
+            const res = spawnConstructedStructure(
+              this.scene,
+              sid,
+              this.maxAnisotropy,
+              this.disposables,
+              this.colliders,
+              this.interactables
+            );
+            if (res.newPlots && res.newPlots.length > 0) {
+              this.cropPlots.push(...res.newPlots);
+            }
+          }
+        });
+      }
+
+      if (data.plots) {
+        for (const savedPlot of data.plots) {
+          const live = this.cropPlots.find((p) => p.record.id === savedPlot.id);
+          if (live) {
+            Object.assign(live.record, savedPlot);
+            syncCropPlotVisual(live);
+          }
+        }
+      }
+
+      if (data.animals && data.animals.length > 0) {
+        for (const existing of this.liveAnimals) {
+          this.scene.remove(existing.group);
+        }
+        this.liveAnimals = [];
+        for (const aRec of data.animals) {
+          const inst = spawnBoughtOrBredAnimal(
+            this.scene,
+            aRec.species,
+            aRec.name,
+            aRec.isBaby,
+            this.disposables
+          );
+          Object.assign(inst.record, aRec);
+          this.liveAnimals.push(inst);
+        }
+      }
+
+      if (data.vehicles) {
+        for (const vRec of data.vehicles) {
+          const existing = this.liveVehicles.find((v) => v.record.id === vRec.id);
+          if (existing) {
+            existing.record.fuel = vRec.fuel;
+          } else {
+            const extraCount = this.liveVehicles.filter((v) => v.record.kind === vRec.kind).length;
+            const spawned = spawnVehicle(
+              this.scene,
+              vRec.kind,
+              vRec.name,
+              this.disposables,
+              false,
+              extraCount
+            );
+            spawned.record.id = vRec.id;
+            spawned.record.fuel = vRec.fuel;
+            this.liveVehicles.push(spawned);
+          }
+        }
+      }
+
+      if (data.weather) {
+        this.weather = data.weather;
+        if (this.worldVisuals) {
+          this.worldVisuals.rainPoints.visible = this.weather === 'rain';
+        }
+      }
+      if (data.discoveredRegions) {
+        this.discoveredRegions = new Set(data.discoveredRegions);
+      }
+      if (data.missions && data.missions.length > 0) {
+        this.missions = data.missions;
+      }
+      if (data.horse) {
+        this.horseHealth = data.horse.health;
+        this.horseMaxStamina = data.horse.maxStamina;
+        this.horseStamina = data.horse.stamina;
+        this.horseHunger = data.horse.hunger;
+        this.horseThirst = data.horse.thirst;
+      }
+      if (data.wifeMemory) {
+        this.wifeMemory = {
+          ...createInitialWifeMemory(),
+          ...data.wifeMemory,
+        };
+      }
+    } catch {
+      // Ignore corrupt save data
+    }
+  }
+
+  public resetSave(): void {
+    try {
+      window.localStorage.removeItem('ranch_life_sim_save_v1');
+      window.location.reload();
+    } catch {
+      // Ignore
+    }
+  }
+
   public dispose(): void {
+    this.saveGame(false);
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);

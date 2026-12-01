@@ -44,7 +44,7 @@ export const GodotSourceModal: React.FC<GodotSourceModalProps> = ({ open, onClos
             <FileCode2 className="h-5 w-5 text-amber-400" />
             <div>
               <h2 className="font-display text-lg font-semibold text-stone-50">
-                Godot 4.x Project Files · Stage 6
+                Godot 4.x Project Files · Stage 7
               </h2>
               <p className="text-xs text-stone-400">
                 Complete GDScript & scene files saved in /godot_project/

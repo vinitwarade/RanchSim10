@@ -3,6 +3,7 @@ import {
   Camera,
   Clock,
   Coins,
+  Compass,
   Droplets,
   Eye,
   EyeOff,
@@ -17,12 +18,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { ANIMAL_CATALOG } from './game/livestock';
+import { createInitialMissions } from './game/missions';
+import { createInitialWifeMemory } from './game/wifeCompanion';
 import { RanchEngine } from './game/RanchEngine';
 import type { ControlPreference, HudSnapshot, InteractableTarget } from './game/types';
 import { MobileControls } from './components/MobileControls';
 import { GodotSourceModal } from './components/GodotSourceModal';
+import { MissionsMapModal } from './components/MissionsMapModal';
 import { RanchMarketModal, type MarketTabId } from './components/RanchMarketModal';
 import { SettingsModal } from './components/SettingsModal';
+import { WifeDialogueModal } from './components/WifeDialogueModal';
 
 const TIME_PRESET_HOURS = [9.25, 13.0, 17.6, 20.2];
 
@@ -36,8 +41,11 @@ const INITIAL_HUD: HudSnapshot = {
   cameraMode: 'third-person',
   isSprinting: false,
   isGrounded: true,
+  isIndoors: false,
   nearbyPrompt: null,
   nearbyAnimal: null,
+  wife: createInitialWifeMemory(),
+  dialogue: null,
   horse: {
     name: 'Chestnut',
     mounted: false,
@@ -92,6 +100,14 @@ const INITIAL_HUD: HudSnapshot = {
       multiplier: 1.35,
     },
   },
+  openWorld: {
+    currentRegion: 'ranch',
+    currentRegionLabel: "Grandpa's Ranch",
+    discoveredRegions: ['ranch'],
+    weather: 'sunny',
+    missions: createInitialMissions(),
+    totalSalesEarned: 0,
+  },
   playerX: 0,
   playerZ: 6,
   pointerLocked: false,
@@ -119,6 +135,7 @@ export default function App() {
   const [godotModalOpen, setGodotModalOpen] = useState(false);
   const [marketModalOpen, setMarketModalOpen] = useState(false);
   const [marketTab, setMarketTab] = useState<MarketTabId>('livestock');
+  const [missionsModalOpen, setMissionsModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [inspectionToast, setInspectionToast] = useState<InteractableTarget | null>(null);
   const [timePresetIdx, setTimePresetIdx] = useState(0);
@@ -158,6 +175,7 @@ export default function App() {
         }
         setGodotModalOpen(false);
         setSettingsModalOpen(false);
+        setMissionsModalOpen(false);
         setMarketTab('livestock');
         setMarketModalOpen((prev) => !prev);
       } else if (e.code === 'KeyC') {
@@ -166,17 +184,27 @@ export default function App() {
         }
         setGodotModalOpen(false);
         setSettingsModalOpen(false);
+        setMissionsModalOpen(false);
         setMarketTab('construction');
         setMarketModalOpen(true);
+      } else if (e.code === 'KeyM') {
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        setGodotModalOpen(false);
+        setSettingsModalOpen(false);
+        setMarketModalOpen(false);
+        setMissionsModalOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
         if (godotModalOpen) setGodotModalOpen(false);
         if (marketModalOpen) setMarketModalOpen(false);
+        if (missionsModalOpen) setMissionsModalOpen(false);
         if (settingsModalOpen) setSettingsModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [godotModalOpen, marketModalOpen, settingsModalOpen]);
+  }, [godotModalOpen, marketModalOpen, missionsModalOpen, settingsModalOpen]);
 
   useEffect(() => {
     if (!canvasMountRef.current) return;
@@ -190,8 +218,18 @@ export default function App() {
         }
         setGodotModalOpen(false);
         setSettingsModalOpen(false);
+        setMissionsModalOpen(false);
         setMarketTab(tab);
         setMarketModalOpen(true);
+      },
+      onOpenMissions: () => {
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        setGodotModalOpen(false);
+        setSettingsModalOpen(false);
+        setMarketModalOpen(false);
+        setMissionsModalOpen(true);
       },
       onWebglError: (err) => setWebglError(err),
     });
@@ -220,6 +258,7 @@ export default function App() {
       document.exitPointerLock?.();
     }
     setMarketModalOpen(false);
+    setMissionsModalOpen(false);
     setSettingsModalOpen(false);
     setGodotModalOpen(false);
     setter(true);
@@ -232,6 +271,7 @@ export default function App() {
   const readyAlertsCount =
     hud.animals.filter((a) => a.produceReady).length +
     hud.plots.filter((p) => p.stage === 'ready').length;
+  const missionReadyCount = hud.openWorld.missions.filter((m) => m.completed && !m.claimed).length;
 
   const isNearChestnut = hud.nearbyPrompt?.id === 'horse_chestnut' || hud.horse.mounted;
   const isDriving = Boolean(hud.driving.activeVehicleId);
@@ -345,6 +385,21 @@ export default function App() {
               {readyAlertsCount > 0 && (
                 <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 font-mono-tabular text-[10px] font-bold text-stone-950">
                   {readyAlertsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => releasePointerAndOpen(setMissionsModalOpen)}
+              title="Valley Missions & Countryside Map (M)"
+              aria-label="Open Missions and Map"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-[#0d130f]/58 text-stone-100 shadow-md transition-colors hover:bg-[#19241c]/80 sm:h-10 sm:w-10"
+            >
+              <Compass className="h-4 w-4 text-sky-300" />
+              {missionReadyCount > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-400 px-1 font-mono-tabular text-[10px] font-bold text-stone-950">
+                  {missionReadyCount}
                 </span>
               )}
             </button>
@@ -571,9 +626,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Contextual PC Prompt for Plots, Vehicles on Foot, and Ranch Buildings */}
+      {/* Contextual PC Prompt for Plots, Vehicles on Foot, Farmhouse, Wife, and Ranch Buildings */}
       {hudVisible &&
         !showMobileControls &&
+        !hud.dialogue &&
         hud.nearbyPrompt &&
         !nearbyAnimal &&
         !isNearChestnut &&
@@ -594,7 +650,7 @@ export default function App() {
         )}
 
       {/* Optional On-Screen PC Key Hints (Hidden by default; toggle with H or Settings) */}
-      {hudVisible && !showMobileControls && showKeyHints && (
+      {hudVisible && !showMobileControls && !hud.dialogue && showKeyHints && (
         <div className="fixed bottom-3 left-1/2 z-30 -translate-x-1/2">
           <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-xl border border-white/15 bg-[#0d130f]/70 px-3.5 py-1.5 text-[11px] text-stone-200 shadow-lg">
             <span><strong className="text-amber-300">WASD</strong> Move</span>
@@ -602,6 +658,7 @@ export default function App() {
             <span><strong className="text-amber-300">E</strong> Use</span>
             <span><strong className="text-amber-300">F</strong> Whistle</span>
             <span><strong className="text-amber-300">B</strong> Market</span>
+            <span><strong className="text-amber-300">M</strong> Map</span>
             <span><strong className="text-amber-300">V</strong> Camera</span>
             <span><strong className="text-amber-300">O</strong> HUD</span>
             <button
@@ -617,7 +674,7 @@ export default function App() {
       )}
 
       {/* Mobile Touch Controls (Joystick Bottom-Left, Actions Bottom-Right) */}
-      {hudVisible && showMobileControls && (
+      {hudVisible && showMobileControls && !hud.dialogue && (
         <MobileControls
           isSprinting={hud.isSprinting}
           horseMounted={hud.horse.mounted}
@@ -634,6 +691,13 @@ export default function App() {
           onToggleTrailer={() => engineRef.current?.toggleTrailerHitch()}
         />
       )}
+
+      {/* Interactive Dialogue with Claire inside the Farmhouse */}
+      <WifeDialogueModal
+        session={hud.dialogue}
+        onSelectChoice={(choiceId) => engineRef.current?.selectDialogueChoice(choiceId)}
+        onClose={() => engineRef.current?.closeWifeDialogue()}
+      />
 
       {/* Separate Barn, Livestock, Farming & Vehicles Menu */}
       <RanchMarketModal
@@ -689,10 +753,25 @@ export default function App() {
         selectedSeed={hud.selectedSeed}
         onSelectSeed={(seed) => engineRef.current?.setSelectedSeed(seed)}
         horse={hud.horse}
+        wife={hud.wife}
         onWhistleHorse={() => engineRef.current?.toggleHorseFollow()}
         onFeedHorse={() => engineRef.current?.feedHorse()}
         onWaterHorse={() => engineRef.current?.waterHorse()}
+        onSaveGame={() => engineRef.current?.saveGame(true)}
+        onResetSave={() => engineRef.current?.resetSave()}
         onOpenGodot={() => setGodotModalOpen(true)}
+      />
+
+      {/* Separate Missions & Open-World Map Menu */}
+      <MissionsMapModal
+        open={missionsModalOpen}
+        onClose={() => setMissionsModalOpen(false)}
+        openWorld={hud.openWorld}
+        playerX={hud.playerX}
+        playerZ={hud.playerZ}
+        onClaimMission={(id) => engineRef.current?.claimMissionReward(id)}
+        onSelectWeather={(w) => engineRef.current?.setWeather(w)}
+        onFastTravel={(dest) => engineRef.current?.fastTravelTo(dest)}
       />
 
       {/* Godot 4.x Project Source Modal */}

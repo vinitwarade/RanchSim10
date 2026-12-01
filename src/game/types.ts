@@ -126,6 +126,69 @@ export interface RanchConstructionState {
   marketBonus: MarketDemandBonus;
 }
 
+export type WeatherType = 'sunny' | 'breezy' | 'rain';
+
+export type WorldRegionId =
+  | 'ranch'
+  | 'pond'
+  | 'river_bridge'
+  | 'willowbrook'
+  | 'windmill'
+  | 'pinecrest';
+
+export interface MissionRecord {
+  id: string;
+  title: string;
+  giver: string;
+  description: string;
+  progress: number;
+  target: number;
+  rewardMoney: number;
+  rewardGrass?: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface OpenWorldState {
+  currentRegion: WorldRegionId;
+  currentRegionLabel: string;
+  discoveredRegions: WorldRegionId[];
+  weather: WeatherType;
+  missions: MissionRecord[];
+  totalSalesEarned: number;
+}
+
+export type WifeActivity = 'cooking' | 'cleaning' | 'relaxing' | 'supper' | 'resting';
+
+export interface WifeMemoryState {
+  name: string;
+  activity: WifeActivity;
+  activityLabel: string;
+  affection: number;
+  relationshipTier: 'Warm Spouse' | 'Close Partners' | 'Deeply Devoted';
+  conversationsCount: number;
+  greetedToday: boolean;
+  fedMealToday: boolean;
+  topicsDiscussed: string[];
+  giftsGiven: number;
+  lastMoodNote: string;
+}
+
+export interface DialogueChoice {
+  id: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export interface DialogueSession {
+  speaker: string;
+  relationshipTier: string;
+  affection: number;
+  activityLabel: string;
+  text: string;
+  choices: DialogueChoice[];
+}
+
 export interface HudSnapshot {
   health: number;
   stamina: number;
@@ -136,12 +199,15 @@ export interface HudSnapshot {
   cameraMode: CameraMode;
   isSprinting: boolean;
   isGrounded: boolean;
+  isIndoors: boolean;
   nearbyPrompt: {
     id: string;
     title: string;
     actionLabel: string;
   } | null;
   nearbyAnimal: AnimalRecord | null;
+  wife: WifeMemoryState;
+  dialogue: DialogueSession | null;
   horse: HorseHudState;
   driving: DrivingHudState;
   vehicles: VehicleRecord[];
@@ -150,6 +216,7 @@ export interface HudSnapshot {
   animals: AnimalRecord[];
   plots: CropPlotRecord[];
   construction: RanchConstructionState;
+  openWorld: OpenWorldState;
   playerX: number;
   playerZ: number;
   pointerLocked: boolean;
