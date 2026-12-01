@@ -1,0 +1,6 @@
+{
+  "name": "Ranch Life Simulator",
+  "description": "Open-world cartoon-style 3D ranch simulation — Stage 1 playable world, character movement, camera system, and Godot 4.x GDScript project files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

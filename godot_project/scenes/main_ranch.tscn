@@ -1,0 +1,44 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/ranch_world.gd" id="1_world"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="2_player"]
+[ext_resource type="Script" path="res://scripts/hud_controls.gd" id="3_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_ranch"]
+sky_top_color = Color(0.24, 0.62, 0.98, 1)
+sky_horizon_color = Color(0.69, 0.88, 1.0, 1)
+ground_bottom_color = Color(0.28, 0.52, 0.24, 1)
+ground_horizon_color = Color(0.69, 0.88, 1.0, 1)
+
+[sub_resource type="Sky" id="Sky_ranch"]
+sky_material = SubResource("ProceduralSkyMaterial_ranch")
+
+[sub_resource type="Environment" id="Environment_ranch"]
+background_mode = 2
+sky = SubResource("Sky_ranch")
+ambient_light_source = 3
+tonemap_mode = 2
+fog_enabled = true
+fog_light_color = Color(0.69, 0.88, 1.0, 1)
+fog_density = 0.0038
+
+[node name="MainRanch" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_ranch")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866, -0.354, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 28, 0)
+light_color = Color(1, 0.96, 0.86, 1)
+light_energy = 1.45
+shadow_enabled = true
+
+[node name="RanchWorld" type="Node3D" parent="."]
+script = ExtResource("1_world")
+
+[node name="Player" parent="." instance=ExtResource("2_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 4)
+
+[node name="PlatformHUD" type="CanvasLayer" parent="."]
+script = ExtResource("3_hud")
+player_path = NodePath("../Player")
