@@ -156,6 +156,8 @@ export class RanchEngine {
   private wifeMemory: WifeMemoryState = createInitialWifeMemory();
   private activeDialogue: DialogueSession | null = null;
   private autoSaveAccum = 0;
+  private coupleAction: 'none' | 'dancing' | 'kissing' = 'none';
+  private coupleActionTimer = 0;
 
   private health = 100;
   private stamina = 100;
@@ -1500,6 +1502,20 @@ export class RanchEngine {
       this.wifeMemory.giftsGiven += 1;
       this.audio.playInteractSound('coin');
     }
+    if (choiceId === 'dance') {
+      this.coupleAction = 'dancing';
+      this.coupleActionTimer = 8.0;
+      this.audio.playInteractSound('coin');
+    } else if (choiceId === 'kiss') {
+      this.coupleAction = 'kissing';
+      this.coupleActionTimer = 3.5;
+      this.audio.playInteractSound('coin');
+    }
+    if (outcome.restUntilMorning) {
+      this.restAtFarmhouse();
+      this.closeWifeDialogue();
+      return;
+    }
 
     this.activeDialogue = outcome.session;
     this.saveGame(false);
@@ -1813,6 +1829,13 @@ export class RanchEngine {
 
     this.updateDayCycle(dt);
     this.updateDoorAndHearth(dt, elapsedSec);
+
+    if (this.coupleAction !== 'none') {
+      this.coupleActionTimer = Math.max(0, this.coupleActionTimer - dt);
+      if (this.coupleActionTimer <= 0) {
+        this.coupleAction = 'none';
+      }
+    }
 
     if (this.activeVehicleId) {
       this.updateActiveVehicle(dt);
@@ -2147,6 +2170,40 @@ export class RanchEngine {
   }
 
   private updateWife(dt: number, elapsedSec: number): void {
+    if (this.coupleAction !== 'none' && this.isIndoors) {
+      const hearthX = INTERIOR_ORIGIN.x - 3.4;
+      const hearthZ = INTERIOR_ORIGIN.z + 1.5;
+      this.wifePos.set(hearthX - 0.42, 0, hearthZ);
+      this.playerPos.set(hearthX + 0.42, 0, hearthZ);
+      this.playerRig.root.position.copy(this.playerPos);
+      this.wifePos.y = INTERIOR_ORIGIN.y;
+      this.wifeRig.root.position.copy(this.wifePos);
+
+      this.wifeYaw = Math.PI / 2;
+      this.playerYaw = -Math.PI / 2;
+      this.wifeRig.visual.rotation.y = this.wifeYaw;
+      this.playerRig.visual.rotation.y = this.playerYaw;
+
+      if (this.coupleAction === 'dancing') {
+        const dPhase = elapsedSec * 5.5;
+        const sway = Math.sin(dPhase) * 0.48;
+        this.wifeRig.leftArmPivot.rotation.set(-0.62, 0, 1.25 + sway * 0.35);
+        this.wifeRig.rightArmPivot.rotation.set(-0.62, 0, -1.25 - sway * 0.35);
+        this.playerRig.leftArmPivot.rotation.set(-0.62, 0, -1.25 - sway * 0.35);
+        this.playerRig.rightArmPivot.rotation.set(-0.62, 0, 1.25 + sway * 0.35);
+        this.wifeRig.visual.position.y = Math.abs(Math.sin(dPhase * 2)) * 0.055;
+        this.playerRig.visual.position.y = Math.abs(Math.sin(dPhase * 2)) * 0.055;
+      } else if (this.coupleAction === 'kissing') {
+        this.wifeRig.leftArmPivot.rotation.set(-0.52, 0, 0.42);
+        this.wifeRig.rightArmPivot.rotation.set(-0.52, 0, -0.42);
+        this.playerRig.leftArmPivot.rotation.set(-0.52, 0, -0.42);
+        this.playerRig.rightArmPivot.rotation.set(-0.52, 0, 0.42);
+        this.wifeRig.headGroup.rotation.y = 0.28;
+        this.playerRig.headGroup.rotation.y = -0.28;
+      }
+      return;
+    }
+
     const routine = getWifeRoutine(this.timeOfDayHours, elapsedSec);
     this.wifeMemory.activity = routine.activity;
     this.wifeMemory.activityLabel = routine.label;

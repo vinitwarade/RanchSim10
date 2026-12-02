@@ -148,7 +148,10 @@ func open_wife_dialogue(weather_name: String, day_count: int) -> void:
 		"choices": [
 			{"id": "ask_day", "label": "Ask how her day is going"},
 			{"id": "share_ranch", "label": "Share ranch updates"},
+			{"id": "dance", "label": "Dance together by the fireplace"},
+			{"id": "kiss", "label": "Give Claire a tender kiss"},
 			{"id": "share_meal", "label": "Share a warm meal", "disabled": fed_meal_today},
+			{"id": "sleep_together", "label": "Rest together in bed until morning"},
 			{"id": "goodbye", "label": "Head back outside"},
 		],
 	})

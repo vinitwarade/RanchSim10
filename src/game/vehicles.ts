@@ -187,22 +187,51 @@ function buildPickupMesh(disposables: Array<{ dispose: () => void }>) {
   const root = new THREE.Group();
   const visual = new THREE.Group();
   root.add(visual);
-  const shadowPlane = makeVehicleShadow(3.1, 5.4, disposables);
+  const shadowPlane = makeVehicleShadow(3.2, 5.6, disposables);
   root.add(shadowPlane);
 
-  const paintMat = new THREE.MeshStandardMaterial({ color: '#2b958f', roughness: 0.36, metalness: 0.25 });
-  const cabTopMat = new THREE.MeshStandardMaterial({ color: '#fbf5e8', roughness: 0.35, metalness: 0.12 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: '#9be0f7', roughness: 0.08, metalness: 0.2 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#9aa4ad', roughness: 0.32, metalness: 0.72 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: '#23262b', roughness: 0.9 });
+  // Realistic PBR materials for vintage blue pickup
+  const vintageBlueMat = new THREE.MeshStandardMaterial({ color: '#2286c3', roughness: 0.28, metalness: 0.32 });
+  const creamRoofMat = new THREE.MeshStandardMaterial({ color: '#fcf8ec', roughness: 0.35, metalness: 0.1 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.15, metalness: 0.88 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: '#2d3748', roughness: 0.5, metalness: 0.65 });
+  const cargoBedMat = new THREE.MeshStandardMaterial({ color: '#4a5568', roughness: 0.65, metalness: 0.5 });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#86d8f5',
+    roughness: 0.05,
+    metalness: 0.3,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({ color: '#1a1d21', roughness: 0.88 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.25, metalness: 0.8 });
   const hayMat = new THREE.MeshStandardMaterial({ color: '#e6b843', roughness: 0.9 });
   const headLightMat = new THREE.MeshStandardMaterial({
-    color: '#fff8cf',
-    emissive: '#ffe38a',
-    emissiveIntensity: 0.45,
+    color: '#fffdf0',
+    emissive: '#fffae0',
+    emissiveIntensity: 0.8,
+    roughness: 0.1,
+  });
+  const taillightMat = new THREE.MeshStandardMaterial({
+    color: '#e53e3e',
+    emissive: '#c53030',
+    emissiveIntensity: 0.5,
     roughness: 0.2,
   });
-  disposables.push(paintMat, cabTopMat, glassMat, metalMat, tireMat, hayMat, headLightMat);
+
+  disposables.push(
+    vintageBlueMat,
+    creamRoofMat,
+    chromeMat,
+    darkMetalMat,
+    cargoBedMat,
+    glassMat,
+    tireMat,
+    rimMat,
+    hayMat,
+    headLightMat,
+    taillightMat
+  );
 
   const addPart = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
     const g = new THREE.BoxGeometry(w, h, d);
@@ -214,37 +243,87 @@ function buildPickupMesh(disposables: Array<{ dispose: () => void }>) {
     disposables.push(g);
   };
 
-  addPart(2.05, 0.72, 4.6, 0, 0.78, 0, paintMat);
-  addPart(1.85, 0.45, 1.9, 0, 1.18, -1.25, hayMat);
-  addPart(1.94, 0.88, 1.75, 0, 1.56, 0.55, cabTopMat);
-  addPart(1.78, 0.62, 0.08, 0, 1.58, 1.44, glassMat);
-  addPart(1.78, 0.54, 0.08, 0, 1.58, -0.32, glassMat);
-  addPart(2.14, 0.22, 0.22, 0, 0.52, 2.34, metalMat);
-  addPart(2.14, 0.22, 0.22, 0, 0.52, -2.34, metalMat);
-  addPart(0.28, 0.22, 0.08, -0.72, 0.88, 2.31, headLightMat);
-  addPart(0.28, 0.22, 0.08, 0.72, 0.88, 2.31, headLightMat);
+  // 1. Lower chassis & running boards
+  addPart(2.1, 0.45, 4.8, 0, 0.58, 0, vintageBlueMat);
+  addPart(2.32, 0.12, 3.2, 0, 0.42, 0.1, darkMetalMat); // Running boards
 
-  const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.3, 14);
+  // 2. Rounded classic bonnet / hood & front fenders
+  addPart(1.98, 0.65, 1.7, 0, 0.92, 1.35, vintageBlueMat);
+  addPart(2.18, 0.45, 1.5, 0, 0.78, 1.45, vintageBlueMat); // Front fenders
+
+  // 3. Cab & cream roof
+  addPart(1.92, 0.92, 1.75, 0, 1.38, -0.25, vintageBlueMat);
+  addPart(1.88, 0.22, 1.68, 0, 1.95, -0.25, creamRoofMat);
+
+  // 4. Glass windows (Windshield & Rear window & side glass)
+  addPart(1.78, 0.68, 0.08, 0, 1.48, 0.64, glassMat); // Front windshield
+  addPart(1.78, 0.58, 0.08, 0, 1.48, -1.14, glassMat); // Rear window
+  addPart(0.08, 0.58, 0.75, -0.98, 1.48, -0.25, glassMat); // Left side window
+  addPart(0.08, 0.58, 0.75, 0.98, 1.48, -0.25, glassMat); // Right side window
+
+  // 5. Cargo bed (Grey metallic with inner floor and side walls)
+  addPart(2.05, 0.64, 2.3, 0, 0.96, -1.45, cargoBedMat);
+  addPart(1.95, 0.48, 2.15, 0, 1.12, -1.45, hayMat); // Cargo hay bales inside bed
+
+  // 6. Chrome Grille & Bumpers & Headlights
+  addPart(1.4, 0.55, 0.12, 0, 0.88, 2.22, chromeMat); // Front grille
+  addPart(2.2, 0.18, 0.22, 0, 0.52, 2.38, chromeMat); // Front bumper
+  addPart(2.2, 0.18, 0.22, 0, 0.52, -2.42, chromeMat); // Rear bumper
+
+  // Dual circular headlights
+  const headlightGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.08, 16);
+  headlightGeo.rotateX(Math.PI / 2);
+  disposables.push(headlightGeo);
+
+  const leftLight = new THREE.Mesh(headlightGeo, headLightMat);
+  leftLight.position.set(-0.76, 0.92, 2.26);
+  const rightLight = new THREE.Mesh(headlightGeo, headLightMat);
+  rightLight.position.set(0.76, 0.92, 2.26);
+  visual.add(leftLight, rightLight);
+
+  // Taillights
+  const tailGeo = new THREE.BoxGeometry(0.24, 0.16, 0.08);
+  disposables.push(tailGeo);
+  const leftTail = new THREE.Mesh(tailGeo, taillightMat);
+  leftTail.position.set(-0.92, 0.98, -2.62);
+  const rightTail = new THREE.Mesh(tailGeo, taillightMat);
+  rightTail.position.set(0.92, 0.98, -2.62);
+  visual.add(leftTail, rightTail);
+
+  // Side mirrors & door handles
+  addPart(0.22, 0.1, 0.08, -1.05, 1.42, 0.35, chromeMat);
+  addPart(0.22, 0.1, 0.08, 1.05, 1.42, 0.35, chromeMat);
+  addPart(0.08, 0.14, 0.04, -0.98, 1.25, 0.05, chromeMat);
+  addPart(0.08, 0.14, 0.04, 0.98, 1.25, 0.05, chromeMat);
+
+  // 7. Wheels with realistic tyres, rims & lug nuts
+  const wheelGeo = new THREE.CylinderGeometry(0.44, 0.44, 0.32, 20);
   wheelGeo.rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.32, 10);
+  const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.34, 16);
   rimGeo.rotateZ(Math.PI / 2);
   disposables.push(wheelGeo, rimGeo);
 
   const wheels: THREE.Object3D[] = [];
-  for (const wx of [-0.98, 0.98]) {
-    for (const wz of [-1.42, 1.42]) {
-      const wg = new THREE.Group();
-      wg.position.set(wx, 0.42, wz);
-      const w = new THREE.Mesh(wheelGeo, tireMat);
-      w.castShadow = true;
-      const r = new THREE.Mesh(rimGeo, metalMat);
-      wg.add(w, r);
-      visual.add(wg);
-      wheels.push(wg);
-    }
+  // Positions: front left, front right, rear left, rear right
+  const wheelPositions = [
+    { x: -1.02, z: 1.45 },
+    { x: 1.02, z: 1.45 },
+    { x: -1.02, z: -1.55 },
+    { x: 1.02, z: -1.55 },
+  ];
+
+  for (const pos of wheelPositions) {
+    const wg = new THREE.Group();
+    wg.position.set(pos.x, 0.44, pos.z);
+    const tireMesh = new THREE.Mesh(wheelGeo, tireMat);
+    tireMesh.castShadow = true;
+    const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+    wg.add(tireMesh, rimMesh);
+    visual.add(wg);
+    wheels.push(wg);
   }
 
-  return { root, visual, wheels, shadowPlane, hitchBackOffset: 2.5, hitchFrontOffset: 0 };
+  return { root, visual, wheels, shadowPlane, hitchBackOffset: 2.65, hitchFrontOffset: 0 };
 }
 
 function buildTractorMesh(disposables: Array<{ dispose: () => void }>) {

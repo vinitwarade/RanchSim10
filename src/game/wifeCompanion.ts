@@ -111,7 +111,9 @@ function buildStandardChoices(state: WifeMemoryState, ctx: WifeDialogueContext) 
   const choices = [
     { id: 'ask_day', label: 'Ask how her day is going' },
     { id: 'share_ranch', label: 'Share updates from the ranch' },
-    { id: 'ask_memory', label: 'Talk about our life & Grandpa’s legacy' },
+    { id: 'ask_memory', label: 'Talk about our future dreams' },
+    { id: 'dance', label: 'Dance together by the fireplace' },
+    { id: 'kiss', label: 'Give Claire a tender kiss' },
     {
       id: 'share_meal',
       label: state.fedMealToday
@@ -119,6 +121,7 @@ function buildStandardChoices(state: WifeMemoryState, ctx: WifeDialogueContext) 
         : 'Share a warm meal together (+HP & Stamina)',
       disabled: state.fedMealToday,
     },
+    { id: 'sleep_together', label: 'Rest together in bed until morning' },
   ];
   if (gift) {
     choices.push({ id: `gift_${gift.item}`, label: gift.label });
@@ -150,7 +153,7 @@ export function buildDialogueSession(
   } else if (state.conversationsCount > 3 && state.affection >= 70) {
     greeting = `It’s always the best part of my day when you step back inside. What’s on your mind?`;
   } else {
-    greeting = `Still taking a breather inside? I’m right here if you want to chat or grab a bite.`;
+    greeting = `Still taking a breather inside? I’m right here if you want to chat, dance, or rest.`;
   }
 
   return {
@@ -168,6 +171,7 @@ export interface DialogueOutcome {
   affectionDelta: number;
   topicTag?: string;
   restoreMeal?: boolean;
+  restUntilMorning?: boolean;
   consumeGift?: 'milk' | 'eggs' | 'vegetables';
   moodNote?: string;
 }
@@ -189,6 +193,7 @@ export function handleDialogueChoice(
   let affectionDelta = 3;
   let topicTag: string | undefined;
   let restoreMeal = false;
+  let restUntilMorning = false;
   let consumeGift: 'milk' | 'eggs' | 'vegetables' | undefined;
   let moodNote = state.lastMoodNote;
 
@@ -223,14 +228,20 @@ export function handleDialogueChoice(
     }
     moodNote = 'Excited to hear how the ranch is growing.';
   } else if (choiceId === 'ask_memory') {
-    topicTag = 'grandpa_memories';
+    topicTag = 'future_dreams';
     affectionDelta = 5;
-    if (state.topicsDiscussed.includes('grandpa_memories') || state.conversationsCount >= 4) {
-      reply = `Remember how we talked about Grandpa’s first harvest? After ${state.conversationsCount} long talks by this hearth, this place truly feels like ours now.`;
-    } else {
-      reply = `Your grandfather used to tell me stories about building these stone walls by hand. I love keeping his traditions alive with you.`;
-    }
-    moodNote = 'Shared a heartfelt memory of Grandpa’s homestead.';
+    reply = `I dream of expanding our orchards, planting sweet berries by the pond, and watching this ranch become a legendary home for our family.`;
+    moodNote = 'Shared sweet dreams about building a wonderful future together.';
+  } else if (choiceId === 'dance') {
+    topicTag = 'dancing';
+    affectionDelta = 8;
+    reply = `(Grabbing your hands as the fiddle tune plays softly in her heart) Spinning with you by the stone hearth makes all the hard ranch work worthwhile!`;
+    moodNote = 'Shared a joyful, romantic dance together by the glowing fireplace.';
+  } else if (choiceId === 'kiss') {
+    topicTag = 'kissing';
+    affectionDelta = 10;
+    reply = `(Leaning in for a tender, loving kiss) You always know how to make me feel cherished. I love you so much.`;
+    moodNote = 'Shared a deeply affectionate and tender kiss.';
   } else if (choiceId === 'share_meal') {
     if (!state.fedMealToday) {
       restoreMeal = true;
@@ -242,6 +253,12 @@ export function handleDialogueChoice(
       affectionDelta = 0;
       reply = `We already ate together today, dear—save room for tomorrow morning’s fresh skillet breakfast!`;
     }
+  } else if (choiceId === 'sleep_together') {
+    restUntilMorning = true;
+    affectionDelta = 12;
+    topicTag = 'sleeping_together';
+    reply = `(Cuddling closely in the wooden double bed as the hearth embers glow softly) Sweet dreams, my love... We’ll wake up refreshed for a brand new day on the ranch.`;
+    moodNote = 'Rested peacefully together in bed until morning.';
   } else if (choiceId.startsWith('gift_')) {
     const item = choiceId.replace('gift_', '') as 'milk' | 'eggs' | 'vegetables';
     if (ctx.inventory[item] > 0) {
@@ -286,6 +303,7 @@ export function handleDialogueChoice(
     affectionDelta,
     topicTag,
     restoreMeal,
+    restUntilMorning,
     consumeGift,
     moodNote,
   };

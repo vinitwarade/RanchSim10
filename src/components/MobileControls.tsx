@@ -34,6 +34,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 }) => {
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [sprintLocked, setSprintLocked] = useState(false);
+  const [gasActive, setGasActive] = useState(false);
+  const [reverseActive, setReverseActive] = useState(false);
 
   const joyPointerId = useRef<number | null>(null);
   const joyOrigin = useRef({ x: 0, y: 0 });
@@ -63,10 +65,18 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       dy = (dy / dist) * MAX_RADIUS;
     }
     setKnobOffset({ x: dx, y: dy });
-    onMoveChange({
-      moveX: dx / MAX_RADIUS,
-      moveY: -dy / MAX_RADIUS,
-    });
+
+    if (isDriving) {
+      // In driving mode, left controller handles horizontal steering only
+      onMoveChange({
+        moveX: dx / MAX_RADIUS,
+      });
+    } else {
+      onMoveChange({
+        moveX: dx / MAX_RADIUS,
+        moveY: -dy / MAX_RADIUS,
+      });
+    }
   };
 
   const handleJoyMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -80,7 +90,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     e.stopPropagation();
     joyPointerId.current = null;
     setKnobOffset({ x: 0, y: 0 });
-    onMoveChange({ moveX: 0, moveY: 0 });
+    if (isDriving) {
+      onMoveChange({ moveX: 0 });
+    } else {
+      onMoveChange({ moveX: 0, moveY: 0 });
+    }
   };
 
   const handleLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -110,6 +124,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onMoveChange({ sprint: next });
   };
 
+  const setThrottle = (gas: boolean, rev: boolean) => {
+    setGasActive(gas);
+    setReverseActive(rev);
+    const iy = gas ? 1 : rev ? -1 : 0;
+    onMoveChange({ moveY: iy });
+  };
+
   const speedLabel = isDriving ? 'Boost' : horseMounted ? 'Gallop' : 'Run';
 
   return (
@@ -124,10 +145,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         onPointerCancel={handleLookUp}
       />
 
-      {/* Left virtual joystick */}
+      {/* Left Controller: Steering Joystick (or Movement Joystick) */}
       <div
         role="application"
-        aria-label="Virtual movement joystick"
+        aria-label="Virtual steering joystick"
         onPointerDown={handleJoyDown}
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
@@ -136,65 +157,88 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       >
         <div
           style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            transform: isDriving
+              ? `translate3d(${knobOffset.x}px, 0px, 0)`
+              : `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
           }}
           className="h-11 w-11 rounded-full border border-amber-200/80 bg-amber-400/90 shadow-md sm:h-12 sm:w-12"
         />
       </div>
 
-      {/* Right tactile action buttons */}
-      <div className="pointer-events-auto absolute right-4 bottom-4 flex flex-col items-end gap-2 sm:right-5 sm:bottom-5 sm:gap-2.5">
-        <div className="flex items-center gap-2">
-          {!horseMounted && !isDriving && (
+      {/* Right Controller: Dedicated Driving Pedals (if driving) OR Action Buttons (if on foot/horse) */}
+      {isDriving ? (
+        <div className="pointer-events-auto absolute right-4 bottom-4 flex items-center gap-3 sm:right-6 sm:bottom-5 sm:gap-4">
+          {/* Reverse / Brake Pedal */}
+          <button
+            type="button"
+            onPointerDown={() => setThrottle(false, true)}
+            onPointerUp={() => setThrottle(false, false)}
+            onPointerCancel={() => setThrottle(false, false)}
+            className={`flex h-20 w-24 flex-col items-center justify-center rounded-2xl border font-display text-sm font-bold shadow-xl active:scale-95 sm:h-24 sm:w-28 sm:text-base ${
+              reverseActive
+                ? 'border-rose-400 bg-rose-600 text-white'
+                : 'border-white/25 bg-[#141e16]/85 text-stone-200 hover:bg-[#1a291f]'
+            }`}
+          >
+            <span>REVERSE</span>
+            <span className="text-[10px] font-normal text-stone-300">Brake / Rev</span>
+          </button>
+
+          {/* Gas / Throttle Pedal */}
+          <button
+            type="button"
+            onPointerDown={() => setThrottle(true, false)}
+            onPointerUp={() => setThrottle(false, false)}
+            onPointerCancel={() => setThrottle(false, false)}
+            className={`flex h-24 w-28 flex-col items-center justify-center rounded-2xl border font-display text-base font-bold shadow-2xl active:scale-95 sm:h-28 sm:w-32 sm:text-lg ${
+              gasActive
+                ? 'border-emerald-300 bg-emerald-500 text-stone-950'
+                : 'border-emerald-500/40 bg-emerald-700/90 text-white hover:bg-emerald-600'
+            }`}
+          >
+            <span>GAS</span>
+            <span className="text-[10px] font-normal text-emerald-100">Throttle</span>
+          </button>
+        </div>
+      ) : (
+        <div className="pointer-events-auto absolute right-4 bottom-4 flex flex-col items-end gap-2 sm:right-5 sm:bottom-5 sm:gap-2.5">
+          <div className="flex items-center gap-2">
+            {!horseMounted && (
+              <button
+                type="button"
+                onClick={onWhistle}
+                className={`min-h-[42px] rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md active:scale-95 ${
+                  horseFollowing
+                    ? 'border-sky-300/80 bg-sky-400/90 text-stone-950'
+                    : 'border-white/20 bg-[#0d130f]/65 text-stone-100'
+                }`}
+              >
+                {horseFollowing ? 'Stay' : 'Whistle'}
+              </button>
+            )}
+            {nearbyPrompt && (
+              <button
+                type="button"
+                onClick={onInteract}
+                className="max-w-[175px] truncate min-h-[44px] rounded-xl border border-amber-300/60 bg-amber-500/95 px-4 py-2 text-xs font-semibold text-stone-950 shadow-lg active:scale-95 sm:text-sm"
+              >
+                {nearbyPrompt.actionLabel}
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onWhistle}
-              className={`min-h-[42px] rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md active:scale-95 ${
-                horseFollowing
-                  ? 'border-sky-300/80 bg-sky-400/90 text-stone-950'
-                  : 'border-white/20 bg-[#0d130f]/65 text-stone-100'
-              }`}
-            >
-              {horseFollowing ? 'Stay' : 'Whistle'}
-            </button>
-          )}
-          {isDriving && canToggleTrailer && (
-            <button
-              type="button"
-              onClick={onToggleTrailer}
-              className={`min-h-[42px] rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md active:scale-95 ${
-                hasTrailer
+              onClick={toggleSprint}
+              className={`min-h-[46px] min-w-[66px] rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors active:scale-95 sm:min-h-[50px] sm:min-w-[72px] ${
+                sprintLocked || isSprinting
                   ? 'border-amber-300/80 bg-amber-400/90 text-stone-950'
                   : 'border-white/20 bg-[#0d130f]/65 text-stone-100'
               }`}
             >
-              {hasTrailer ? 'Detach' : 'Hitch'}
+              {sprintLocked ? `${speedLabel}: On` : speedLabel}
             </button>
-          )}
-          {nearbyPrompt && (
-            <button
-              type="button"
-              onClick={onInteract}
-              className="max-w-[175px] truncate min-h-[44px] rounded-xl border border-amber-300/60 bg-amber-500/95 px-4 py-2 text-xs font-semibold text-stone-950 shadow-lg active:scale-95 sm:text-sm"
-            >
-              {nearbyPrompt.actionLabel}
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleSprint}
-            className={`min-h-[46px] min-w-[66px] rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors active:scale-95 sm:min-h-[50px] sm:min-w-[72px] ${
-              sprintLocked || isSprinting
-                ? 'border-amber-300/80 bg-amber-400/90 text-stone-950'
-                : 'border-white/20 bg-[#0d130f]/65 text-stone-100'
-            }`}
-          >
-            {sprintLocked ? `${speedLabel}: On` : speedLabel}
-          </button>
-          {!isDriving && (
             <button
               type="button"
               onClick={onJump}
@@ -202,9 +246,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             >
               Jump
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };
